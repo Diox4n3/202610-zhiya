@@ -78,6 +78,7 @@ class ModelGateway:
                                 timeout_seconds: float | None = None, json_object: bool = False,
                                 page_image_url: str | None = None, max_output_token_budget: int | None = None,
                                 require_model_match: bool = False,
+                                json_schema: dict | None = None,
                                 on_provider_id: Callable[[str], None] | None = None) -> ModelReply:
         """Caller owns identity, request deduplication, trusted context and content safety."""
         if timeout_seconds is not None and (
@@ -116,7 +117,8 @@ class ModelGateway:
                 output = await self._request(input_text, system_prompt, context_text, effective_timeout,
                                              json_object=json_object, page_image_url=page_image_url,
                                              max_output_token_budget=max_output_token_budget,
-                                             require_model_match=require_model_match, on_provider_id=on_provider_id)
+                                             require_model_match=require_model_match, json_schema=json_schema,
+                                             on_provider_id=on_provider_id)
             outcome = "OK"
             return output
         except (TimeoutError, httpx.TimeoutException):
@@ -137,6 +139,7 @@ class ModelGateway:
                        timeout_seconds: float | None = None, *, json_object: bool = False,
                        page_image_url: str | None = None, max_output_token_budget: int | None = None,
                        require_model_match: bool = False,
+                       json_schema: dict | None = None,
                        on_provider_id: Callable[[str], None] | None = None) -> ModelReply:
         user_content = format_user_content(input_text, context_text)
         if page_image_url and self.supports_page_images:
@@ -161,7 +164,9 @@ class ModelGateway:
                 payload["thinking"] = {"type": "disabled"}
             else:
                 payload["enable_thinking"] = False
-        if json_object:
+        if json_schema is not None:
+            payload["response_format"] = {"type": "json_schema", "json_schema": json_schema}
+        elif json_object:
             payload["response_format"] = {"type": "json_object"}
         if require_model_match:
             payload["max_completion_tokens"] = payload.pop("max_tokens")

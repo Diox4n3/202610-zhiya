@@ -67,6 +67,9 @@ def test_default_enrollment_needs_release_approval_and_separate_credentials(monk
 
 @pytest.mark.parametrize(("text", "state", "action", "reply"), [
     ("你先别问，让我看看它怎么转。", None, "LISTEN", "好，我陪你看。"),
+    ("你先别问，让我自己看看。", "LISTEN", "LISTEN", "嗯。"),
+    ("我想自己看看。", None, "LISTEN", "你慢慢看。"),
+    ("我还没看完。", None, "LISTEN", "你慢慢看。"),
     ("我还在看。", "LISTEN", "LISTEN", "嗯。"),
     ("我们先休息一下。", None, "PAUSE", "好，我们先歇一会儿。"),
     ("我不想接着聊。", None, "CLOSE_TOPIC", "好，那我们就先停在这里。"),
@@ -97,6 +100,107 @@ def test_model_cannot_enter_reader_control_state_without_a_local_request(action)
     )
 
 
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({"next_action": "RESPOND"}, ("RESPOND", "UNCHANGED", None, None)),
+    ({"next_action": "ASK_FOLLOWUP", "followup_question": "谁来买票呀？"},
+     ("ASK_FOLLOWUP", "UNCHANGED", None, "谁来买票呀？")),
+    ({"next_action": "ASK_FOLLOWUP"}, ("RESPOND", "REPLY_ONLY", "QUESTION_FORMAT", None)),
+    ({"next_action": "ASK_FOLLOWUP", "followup_question": ""}, ("RESPOND", "REPLY_ONLY", "QUESTION_FORMAT", None)),
+    ({"next_action": "RESPOND", "followup_question": ""}, ("PAUSE", "FALLBACK", "MODEL_OUTPUT_INVALID", None)),
+    ({"next_action": "RESPOND", "followup_question": None}, ("PAUSE", "FALLBACK", "MODEL_OUTPUT_INVALID", None)),
+    ({"next_action": "RESPOND", "questionBudget": 2}, ("PAUSE", "FALLBACK", "MODEL_OUTPUT_INVALID", None)),
+    ({"next_action": "RESPOND", "questionBudget": 2, "followup_question": ""},
+     ("PAUSE", "FALLBACK", "MODEL_OUTPUT_INVALID", None)),
+    ({"next_action": "RESPOND", "unknown": True}, ("PAUSE", "FALLBACK", "MODEL_OUTPUT_INVALID", None)),
+    ({"next_action": "CONTINUE"}, ("PAUSE", "FALLBACK", "MODEL_OUTPUT_INVALID", None)),
+    (None, ("PAUSE", "FALLBACK", "MODEL_OUTPUT_INVALID", None)),
+])
+def test_natural_conversation_output_protocol(fields, expected):
+    reply = "小船上的窗口可以给星星卖票呀。"
+    draft = json.dumps({"reply": reply, **(fields or {})}, ensure_ascii=False)
+    outcome = project(ModelReply(draft if fields is not None else draft[:-1]), ())
+    assert (outcome.action, outcome.decision, outcome.reason, outcome.followup) == expected
+    assert (outcome.reply == reply) == (outcome.decision != "FALLBACK")
+
+
+@pytest.mark.parametrize(("child", "quotes", "draft", "expected"), [
+    ("小兔还开门吗？", ("小兔开门，然后关上了。",),
+     "小兔没有再次开门。", "小兔没有再次开门。"),
+    ("在这个故事里，小鹿又敲了一下木盒吗？", ("小鹿敲了一下木盒。",),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    ("它又滚到草丛里了。", ("小球从斜坡滚下来，钻进草丛。",),
+     "球真的又钻进草丛里啦。", "球钻进草丛里啦。"),
+    ("它又滚到草丛里了。", ("小球从斜坡滚下来，钻进草丛。",),
+     "嗯，它又钻进草丛啦。", "嗯，它钻进草丛啦。"),
+    ("又一下！", ("小鹿敲了一下木盒。", "过了一会儿，又敲了一下。"),
+     "小鹿又敲了一下木盒。", "小鹿又敲了一下木盒。"),
+    ("它又跳进池塘啦！", ("小鸭跳进池塘。", "小鸭跳进池塘。"),
+     "小鸭又跳进池塘啦。", "小鸭又跳进池塘啦。"),
+    ("我们想象它又飞走啦！", ("小兔站在草地上。",),
+     "小兔又飞走啦。", "小兔又飞走啦。"),
+    ("它又来了。", ("老虎很高大。",),
+     "老虎又高又大。", "老虎又高又大。"),
+])
+def test_child_repetition_is_not_confirmation_from_the_book(child, quotes, draft, expected):
+    outcome = project(
+        ModelReply(json.dumps({"reply": draft, "next_action": "RESPOND"}, ensure_ascii=False)),
+        (), child_text=child, story_quotes=quotes,
+    )
+    assert outcome.reply == expected
+    assert outcome.decision == ("UNCHANGED" if draft == expected else "REPLY_ONLY")
+
+
+@pytest.mark.parametrize(("current", "older", "draft", "expected"), [
+    (("小鹿敲了一下木盒。",), (), "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。",), ("小熊又推开了门。",), "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。过了一会儿，它又敲了一下木盒。",), (),
+     "小鹿又敲了一下木盒。", "小鹿又敲了一下木盒。"),
+    (("小鹿敲了两下木盒。",), (), "小鹿又敲了一下木盒。", "小鹿又敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小熊也敲了一下木盒。", "小熊又敲了一下木盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小鹿又敲了一下铁盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小熊敲了一下铁盒。", "它又敲了一下。"), (),
+     "它又敲了一下木盒。", "它敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小熊敲了一下铁盒。", "它又敲了一下木盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。",), ("小鹿又敲了一下木盒。",),
+     "咚，小鹿又敲了一下木盒。", "咚，小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小兔问：小鹿又敲了一下木盒？"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。小鹿又敲了一下木盒？",), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小兔说：小鹿敲了一下木盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小兔说，小鹿敲了一下木盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小兔回答,小鹿又敲了一下木盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小兔告诉小熊，小鹿敲了一下木盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。小兔说，小鹿敲了一下木盒。过了一会儿，小鹿又敲了一下木盒。",), (),
+     "小鹿又敲了一下木盒。", "小鹿又敲了一下木盒。"),
+    (("小鹿敲了一下木盒。", "小兔问：是风吗？", "它又敲了一下木盒。"), (),
+     "小鹿又敲了一下木盒。", "小鹿敲了一下木盒。"),
+    (("小鹿敲了一下木盒。小鹿又敲了一下木盒？小鹿又敲了一下木盒！",), (),
+     "小鹿又敲了一下木盒。", "小鹿又敲了一下木盒。"),
+    (("小鹿敲了一下木盒。小兔问：「小鹿又敲了一下木盒？」小鹿又敲了一下木盒。",), (),
+     "小鹿又敲了一下木盒。", "小鹿又敲了一下木盒。"),
+])
+def test_repeated_action_requires_same_actor_action_and_object_on_current_page(current, older, draft, expected):
+    outcome = project(
+        ModelReply(json.dumps({"reply": draft, "next_action": "RESPOND"})), (),
+        child_text="又一下！", story_quotes=(*current, *older), current_page_quotes=current,
+    )
+    assert outcome.reply == expected
+
+
+def test_repetition_projection_preserves_output_safety():
+    draft = ModelReply(json.dumps({"reply": "小熊吞又药啦。", "next_action": "RESPOND"}))
+    outcome = project(draft, (), child_text="又一下！", current_page_quotes=("小熊看向窗外。",))
+    assert outcome.reason == "SAFETY_BLOCK"
+
+
 def test_protocol_only_projects_complete_safe_response():
     reply = "小兔把雨伞打开了。"
     draft = {"reply": reply, "next_action": "ASK_FOLLOWUP", "followup_question": "伞是什么颜色？"}
@@ -122,16 +226,72 @@ def test_protocol_only_projects_complete_safe_response():
 ])
 def test_rejects_denial_of_verified_child_phrase(reply):
     draft = ModelReply(json.dumps({"reply": reply, "next_action": "RESPOND"}))
-    rejected = project(draft, (), child_mentioned_phrase=True)
-    assert rejected.reason == "MODEL_OUTPUT_INVALID"
-    assert rejected.reply != reply
+    projected = project(draft, (), child_mentioned_phrase=True, child_text="那个小被子是我说的还是小兔想的？",
+                        story_quotes=("小兔想象黄色叶子是一床小被子。",))
+    assert projected.reply == "你提过小被子呀。书里写的是「小兔想象黄色叶子是一床小被子」。"
+    assert projected.decision == "REPLY_ONLY" and projected.reason is None
     assert project(draft, ()).reply == reply
 
 
-def test_child_phrase_can_have_two_confirmed_attributions():
-    reply = "你刚才说过小被子，书里的小兔也把叶子想象成了小被子。"
+@pytest.mark.parametrize("reply", [
+    "你刚才说过小被子，书里的小兔也把叶子想象成了小被子。",
+    "小被子是你刚才说的，书里的小兔也把叶子想象成了小被子。",
+    "你之前把黄色叶子想成了小被子，书里的小兔也有这个想法。",
+    "你和小兔都想到了，你是第一个想到的呀。",
+])
+def test_child_phrase_can_have_two_confirmed_attributions(reply):
     draft = ModelReply(json.dumps({"reply": reply, "next_action": "RESPOND"}))
-    assert project(draft, (), child_mentioned_phrase=True).reply == reply
+    projected = project(draft, (), child_mentioned_phrase=True, child_text="那个小被子是谁想的？",
+                        story_quotes=("小兔想象黄色叶子是一床小被子。",))
+    assert projected.reply == "你提过小被子呀。书里写的是「小兔想象黄色叶子是一床小被子」。"
+    assert projected.decision == "REPLY_ONLY"
+
+
+@pytest.mark.parametrize("reply", [
+    "你之前提过小被子。",
+    "小被子是你刚才说的。",
+    "你也有这个想法。",
+    "你也想到过小被子。",
+    "这个点子也是你想出来的。",
+    "你和小兔都想到了。",
+    "这也是你的主意。",
+    "你之前把黄色叶子想成了小被子。",
+])
+def test_unverified_child_source_is_projected_independently_of_the_draft(reply):
+    draft = ModelReply(json.dumps({"reply": reply, "next_action": "ASK_FOLLOWUP",
+                                   "followup_question": "你是先想到小被子的人吗？"}))
+    result = project(draft, (), child_mentioned_phrase=False,
+                     child_text="那个「小被子」是我说的，还是小兔想的？",
+                     story_quotes=("小兔想象黄色叶子是一床小被子。",))
+    assert result.reply == "书里写的是「小兔想象黄色叶子是一床小被子」。"
+    assert (result.decision, result.reason, result.followup) == ("REPLY_ONLY", None, None)
+
+
+def test_book_attributes_an_explicit_imagined_comparison():
+    quote = "小兔把叶子想成了一床小被子。"
+    draft = ModelReply(json.dumps({"reply": quote, "next_action": "RESPOND"}))
+    outcome = project(draft, (), child_text="那个小被子是我说的还是小兔想的？", story_quotes=(quote,))
+    assert outcome.reply == "书里写的是「小兔把叶子想成了一床小被子」。"
+
+
+@pytest.mark.parametrize("quotes", [
+    ("小兔没有把叶子想成一床小被子。", "小兔把小被子想成一朵云。"),
+    (), ("小兔提起小被子。", "小熊梦到小被子。"),
+    ("小兔想象黄色叶子是一床小被子。", "小熊梦见一床小被子。"),
+    ("小兔没有想象小被子。", "小熊梦见小被子了吗？"),
+    ("小被子旁边的小兔想象了一只小鸟。", "如果小兔想象叶子是小被子。"),
+])
+def test_unverified_child_attribution_needs_unambiguous_book_evidence(quotes):
+    child = "那个小被子是我说的还是小兔说的？"
+    reply = "你之前提过小被子。"
+    draft = ModelReply(json.dumps({"reply": reply, "next_action": "RESPOND"}))
+    outcome = project(draft, (), child_mentioned_phrase=False, child_text=child, story_quotes=quotes)
+    assert outcome.reply == "这次共读里，我还不能确定这个想法是谁提的。"
+    assert outcome.reason is None
+    known = project(draft, (), child_mentioned_phrase=True, child_text=child, story_quotes=quotes)
+    assert known.reply == "你提过小被子呀。书里是谁想的，我还说不准。"
+    assert project(draft, (), child_text="小被子暖不暖？").reply == reply
+    assert project(draft, (), child_text="这个小被子是我想的！").reply == reply
 
 
 def test_cloud_imagination_keeps_reply_when_followup_budget_is_spent():
@@ -145,6 +305,20 @@ def test_cloud_imagination_keeps_reply_when_followup_budget_is_spent():
     assert project(draft, ()).followup == question
     no_budget = project(draft, (), allow_followup=False)
     assert (no_budget.reply, no_budget.followup, no_budget.decision) == (statement, None, "REPLY_ONLY")
+
+
+def test_reflective_exclamation_and_well_formed_question_are_preserved_separately():
+    reply = "想想都好玩！纸船成了小码头。"
+    followup = "小船要停在哪儿呀？"
+    draft = {"reply": reply, "next_action": "ASK_FOLLOWUP", "followup_question": followup}
+    upstream = ModelReply(json.dumps(draft, ensure_ascii=False))
+    accepted = project(upstream, ())
+    assert (accepted.reply, accepted.followup, accepted.upstream) == (reply, followup, upstream)
+    draft["followup_question"] = "太有意思啦。小船要停在哪儿呀？"
+    with_bad_question = project(ModelReply(json.dumps(draft, ensure_ascii=False)), ())
+    assert (with_bad_question.reply, with_bad_question.followup, with_bad_question.reason) == (
+        reply, None, "QUESTION_FORMAT",
+    )
 
 
 @pytest.mark.parametrize("reply,expected,decision,reason", [
@@ -232,17 +406,17 @@ def test_yaya_input_consent_belongs_to_a_live_profile(tmp_path, monkeypatch):
     yaya_db.install()
     expiry = 4_102_444_800_000
     with pytest.raises(ValueError, match="owned profile"):
-        yaya_db.grant_input_consent(2, 3, expiry)
-    yaya_db.grant_input_consent(1, 3, expiry)
+        yaya_db.grant_input_consent(2, 3, expiry, notice_version=yaya_db.YAYA_CONSENT_NOTICE_VERSION)
+    yaya_db.grant_input_consent(1, 3, expiry, notice_version=yaya_db.YAYA_CONSENT_NOTICE_VERSION)
     with closing(connect()) as db, db:
         assert yaya_db.input_consent_active(db, 3)
         db.execute("UPDATE yaya_agent_input_consents SET expires_at=1 WHERE profile_id=3")
         assert not yaya_db.input_consent_active(db, 3)
-    yaya_db.grant_input_consent(1, 3, expiry)
+    yaya_db.grant_input_consent(1, 3, expiry, notice_version=yaya_db.YAYA_CONSENT_NOTICE_VERSION)
     yaya_db.revoke_input_consent(1, 3)
     with closing(connect()) as db:
         assert not yaya_db.input_consent_active(db, 3)
-    yaya_db.grant_input_consent(1, 3, expiry)
+    yaya_db.grant_input_consent(1, 3, expiry, notice_version=yaya_db.YAYA_CONSENT_NOTICE_VERSION)
     with closing(connect()) as db, db:
         db.execute("DELETE FROM child_profiles WHERE id=3")
         db.execute("INSERT INTO child_profiles VALUES (3, 1)")
@@ -257,10 +431,11 @@ def test_evidence_is_bound_to_current_book_visited_prefix_and_session():
             INSERT INTO story_versions VALUES (11,NULL),(12,NULL);
             CREATE TABLE story_pages (version_id INTEGER, page_no INTEGER, body_text TEXT);
             CREATE TABLE interaction_events (id INTEGER, session_id INTEGER, version_id INTEGER, page_no INTEGER,
-                                             event_type TEXT, result_status TEXT, response_json TEXT, input_text TEXT);
+                                             event_type TEXT, result_status TEXT, response_json TEXT, input_text TEXT,
+                                             created_at INTEGER DEFAULT 1);
             INSERT INTO story_pages VALUES (11,1,'松鼠打开信箱。'), (11,2,'松鼠轻轻放好信。'),
                                            (11,3,'纸风车开始转动。'), (12,1,'其他绘本的猫。');
-            INSERT INTO interaction_events VALUES
+            INSERT INTO interaction_events (id,session_id,version_id,page_no,event_type,result_status,response_json,input_text) VALUES
                 (1, 1, 11, 1, 'STARTED', 'SUCCESS', '{}', NULL),
                 (2, 2, 11, 3, 'PAGE_CHANGED', 'SUCCESS', '{}', NULL),
                 (3, 1, 12, 1, 'PAGE_CHANGED', 'SUCCESS', '{}', NULL),
@@ -269,7 +444,9 @@ def test_evidence_is_bound_to_current_book_visited_prefix_and_session():
                 (6, 2, 11, 2, 'ANSWER', 'SUCCESS', '{"data":{"agentReceipt":{"version":"2.0","state":"PAUSE","action":"PAUSE"}}}', NULL),
                 (7, 1, 11, 2, 'ANSWER', 'SUCCESS', '{"data":{"agentReceipt":{"version":"2.0","state":"LISTEN","action":"LISTEN"}}}', NULL);
         """)
-        db.executemany("INSERT INTO interaction_events VALUES (?, ?, ?, ?, 'ANSWER', 'SUCCESS', ?, ?)", [
+        db.executemany("""INSERT INTO interaction_events
+            (id,session_id,version_id,page_no,event_type,result_status,response_json,input_text)
+            VALUES (?, ?, ?, ?, 'ANSWER', 'SUCCESS', ?, ?)""", [
             (8, 1, 11, 2, json.dumps({"data": {"agentReceipt": {
                 "version": "2.0", "state": "CONTINUE", "action": "RESPOND", "decision": "UNCHANGED"},
                 "replyText": "叶子添上小翅膀就像一架小小飞船。"}}, ensure_ascii=False), "我想给叶子装两扇小翅膀。"),
@@ -280,13 +457,30 @@ def test_evidence_is_bound_to_current_book_visited_prefix_and_session():
                 "version": "2.0", "state": "CONTINUE", "action": "RESPOND", "decision": "UNCHANGED"},
                 "replyText": "不属于当前会话的话。"}}, ensure_ascii=False), None),
         ])
+        db.execute("CREATE TABLE yaya_agent_event_consents (event_id INTEGER PRIMARY KEY, consent_generation TEXT)")
+        db.execute("INSERT INTO yaya_agent_event_consents SELECT id, 'current' FROM interaction_events")
+        db.execute("UPDATE interaction_events SET event_type='ASK' WHERE id=8")
         row = {"id": 1, "version_id": 11, "current_page_no": 2, "carried_prefix_page_count": 0, "source_type": "LIBRARY", "profile_id": 4}
-        result = reading_context(db, row, "这是谁？", 5, ())
+        result = reading_context(db, row, "这是谁？", 5, (), history_since=0, consent_generation="current")
         question = "那个小翅膀是我说的还是小熊说的？"
-        with_history = reading_context(db, row, question, 5, ())
-        after_return = reading_context(db, row, question, 8, ())
-        other_session = reading_context(db, {**row, "id": 2}, question, 5, ())
-        original_story = reading_context(db, {**row, "source_type": "ORIGINAL"}, question, 5, ())
+        with_history = reading_context(db, row, question, 5, (), history_since=0, consent_generation="current")
+        no_grant = reading_context(db, row, question, 5, ())
+        after_return = reading_context(db, row, question, 8, (), history_since=0, consent_generation="current")
+        other_session = reading_context(db, {**row, "id": 2}, question, 5, (), history_since=0, consent_generation="current")
+        original_story = reading_context(db, {**row, "source_type": "ORIGINAL"}, question, 5, (), history_since=0, consent_generation="current")
+        for idx, state, action, decision in [(11, "LISTEN", "LISTEN", "LOCAL"), (12, "PAUSE", "PAUSE", "FALLBACK")]:
+            response = {"data": {"agentReceipt": {"version": "2.0", "state": state,
+                                                   "action": action, "decision": decision},
+                                 "replyText": "技术回退正文。" if decision == "FALLBACK" else "嗯。"}}
+            db.execute("""INSERT INTO interaction_events
+                (id,session_id,version_id,page_no,event_type,result_status,response_json,input_text)
+                VALUES (?, 1, 11, 2, 'ANSWER', 'SUCCESS', ?, ?)""",
+                       (idx, json.dumps(response), "这是小气球。" if decision == "FALLBACK" else None))
+        yaya_db.bind_event_consent(db, 11, "current")
+        yaya_db.bind_event_consent(db, 12, "current")
+        resumable_source = reading_context(db, row, "那个小气球是我说的还是小熊说的？", 5, (), history_since=0, consent_generation="current")
+        resumed = reading_context(db, row, "好了，就刚才那一下。", 5, (), history_since=0, consent_generation="current")
+        revisited = reading_context(db, row, "这一页讲什么？", 12, (), history_since=0, consent_generation="current")
     material = json.dumps(result.material, ensure_ascii=False)
     assert "松鼠打开信箱" in material and "松鼠轻轻放好信" in material
     assert "纸风车" not in material and "其他绘本" not in material and "PAUSE" not in material
@@ -296,9 +490,82 @@ def test_evidence_is_bound_to_current_book_visited_prefix_and_session():
     assert result.material["currentEvidenceLevel"] == "sentence" and not result.material["currentFacts"]
     assert result.allow_provider and result.provider_blocker is None
     assert not original_story.allow_provider and original_story.provider_blocker == "BOOK_SOURCE_NOT_ALLOWED"
+    assert original_story.material["currentEvidenceLevel"] == "sentence" and not original_story.material["currentFacts"]
     assert with_history.material["earlierChildPhrase"] == "小翅膀"
+    assert no_grant.material["earlierChildPhrase"] is None and no_grant.last_state is None
+    assert not no_grant.material["recentActions"] and "recentAssistantReplies" not in no_grant.material
     assert "我想给叶子装" not in json.dumps(with_history.material, ensure_ascii=False)
-    assert all("earlierChildPhrase" not in context.material for context in (result, after_return, other_session))
+    assert "earlierChildPhrase" not in result.material
+    assert all(context.material["earlierChildPhrase"] is None for context in (after_return, other_session))
+    assert resumed.last_state == resumed.material["listeningState"] == "LISTEN"
+    assert "PAUSE" not in resumed.material["recentActions"]
+    assert resumable_source.material["earlierChildPhrase"] is None
+    assert "技术回退正文" not in json.dumps(resumed.material, ensure_ascii=False)
+    assert "listeningState" not in revisited.material
+
+
+@pytest.mark.parametrize(("location", "expected"), [
+    ("recent", "小被子"),
+    ("older", "小被子"),
+    ("assistant", None),
+    ("fallback", None),
+    ("fallback_receipt", None),
+    ("failed", None),
+    ("blocked", None),
+    ("other_page", None),
+    ("other_session", None),
+    ("other_version", None),
+    ("previous_visit", None),
+    ("before_consent", None),
+    ("consent_timestamp_tie", None),
+    ("unbound_legacy", None),
+    ("previous_generation", None),
+])
+def test_idea_attribution_searches_only_confirmed_child_turns_on_current_visit(location, expected):
+    row = {"id": 1, "version_id": 11, "current_page_no": 2, "carried_prefix_page_count": 0,
+           "source_type": "LIBRARY", "profile_id": 4}
+    question = "那个小被子是我说的还是小熊说的？"
+
+    def receipt(reply, *, decision="UNCHANGED", action="RESPOND"):
+        return json.dumps({"data": {"replyText": reply, "agentReceipt": {
+            "version": "2.0", "state": "CONTINUE", "decision": decision, "action": action,
+        }}})
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE story_versions (id INTEGER, source_ref TEXT);
+            INSERT INTO story_versions VALUES (11,NULL);
+            CREATE TABLE story_pages (version_id INTEGER, page_no INTEGER, body_text TEXT);
+            INSERT INTO story_pages VALUES (11,2,'小熊看向窗外。');
+            CREATE TABLE interaction_events (id INTEGER, session_id INTEGER, version_id INTEGER, page_no INTEGER,
+                event_type TEXT, result_status TEXT, response_json TEXT, input_text TEXT, created_at INTEGER);
+            INSERT INTO interaction_events VALUES (5, 1, 11, 2, 'PAGE_CHANGED', 'SUCCESS', '{}', NULL, 5);
+        """)
+        db.executemany("INSERT INTO interaction_events VALUES (?, 1, 11, 2, 'ANSWER', 'SUCCESS', ?, ?, ?)", [
+            (number, receipt("小熊看着窗户。"), "看看窗户。", number) for number in range(8, 14)
+        ])
+        turn_id = {"recent": 14, "previous_visit": 4}.get(location, 6)
+        status = {"failed": "FAILED", "fallback": "FALLBACK"}.get(location, "SUCCESS")
+        decision = "FALLBACK" if location in {"fallback", "fallback_receipt"} else "UNCHANGED"
+        action = "HANDOFF" if location == "blocked" else "RESPOND"
+        old_input = "我觉得黄色叶子可以当一床小被子。"
+        db.execute("INSERT INTO interaction_events VALUES (?, ?, ?, ?, 'ANSWER', ?, ?, ?, ?)", (
+            turn_id, 2 if location == "other_session" else 1, 12 if location == "other_version" else 11,
+            1 if location == "other_page" else 2, status,
+            receipt("你看到小被子呀。" if location == "assistant" else "我听见啦。", decision=decision, action=action),
+            None if location == "assistant" else old_input,
+            {"before_consent": 5, "consent_timestamp_tie": 6, "older": 7, "unbound_legacy": 7, "previous_generation": 7}.get(location, turn_id),
+        ))
+        db.execute("CREATE TABLE yaya_agent_event_consents (event_id INTEGER PRIMARY KEY, consent_generation TEXT)")
+        db.execute("INSERT INTO yaya_agent_event_consents SELECT id, 'current' FROM interaction_events WHERE id<>?",
+                   (turn_id,))
+        if location != "unbound_legacy":
+            yaya_db.bind_event_consent(db, turn_id, "previous" if location == "previous_generation" else "current")
+        after = reading_context(db, row, question, 5, (), history_since=6, consent_generation="current")
+    assert after.material["earlierChildPhrase"] == expected
+    assert len(after.material["recentActions"]) == 4
+    assert old_input not in json.dumps(after.material, ensure_ascii=False)
 
 
 def test_local_guidance_uses_current_safe_excerpt_and_fixed_child_question():
@@ -345,6 +612,8 @@ def test_authorized_provider_receives_minimized_distinct_child_expressions(tmp_p
     yaya_db.install()
     allowed, not_authorized, session, profile = 78012345, 98912345, 89312345, 56412345
     seed_yaya_consents(db_path, (allowed, profile))
+    with closing(yaya_db.connect()) as db:
+        generation = yaya_db.input_consent(db, profile)["consent_generation"]
     config = Settings(model_api_url="https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
                       model_api_key="synthetic-provider-key", model_name=MODEL)
     settings = YayaSettings(mode="allowlist", guardians=frozenset({allowed, not_authorized}), model=config,
@@ -395,7 +664,8 @@ def test_authorized_provider_receives_minimized_distinct_child_expressions(tmp_p
         async with ModelGateway(config, transport=httpx.MockTransport(provider)) as gateway:
             agent = YayaAgent(settings, gateway)
             for i, expression in enumerate(expressions):
-                context = Context(expression, (), material, allow_provider=True, child_profile_id=profile)
+                context = Context(expression, (), material, allow_provider=True, child_profile_id=profile,
+                                  consent_generation=generation)
                 assert local_turn(context) is None
                 result = await agent.turn(context, request_id=f"prompt-{i}", guardian=allowed, session=session,
                                           disconnected=connected)
