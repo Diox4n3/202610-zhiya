@@ -1,14 +1,14 @@
 # H09 设备授权接口草案
 
-> **DRAFT / 待团队评审 / 未实现** · 2026-11-27 · main `48844b2ee267bc539ed0580a358470beca13e449`
+> **DRAFT / 待团队评审 / 未实现** · 2026-11-30 · main `cd9640aa6b62d7ac46c4649059f62b6db2bcd854`
 >
 > 关联 DCL-025、H00 D-HW-03，兼容 DCL-002、DCL-007、DCL-022、DCL-023、DCL-027 和 DCL-031。H00 已合并，D-HW-03 待业务后端和团队确认。本文全部设备路径、字段、额度与行为均为评审候选。正式 API 继续见 [v0.4 文档](api-contract.md)和 [v0.4 JSON](api-contract-v0.4.json)。
 >
-> 第二轮以 [PR #100 首轮提交](https://github.com/MumLauds/202610-zhiya/commit/b336503ed486bffa57f2ba124cdd4b6ddf474c88) 和 [H08 PR #99 的 `0a3ec84`](https://github.com/MumLauds/202610-zhiya/pull/99/commits/0a3ec8404ba80bd41894874ee24b21941989fe2d) 为核对依据。#99 仍为开放草稿，H08 正式模式入口待 H10 接入。新版保留相同容量，增加版本/后继结构校验，并把合法 `Retry-After` 秒数交给上层。
+> 第三轮从 [PR #100 第二轮 `c088338`](https://github.com/MumLauds/202610-zhiya/commit/c088338f2dd956305c51059c4a77bc6538acd70b) 增量修订，核对 [H08 PR #99 的 `0a3ec84`](https://github.com/MumLauds/202610-zhiya/pull/99/commits/0a3ec8404ba80bd41894874ee24b21941989fe2d) 为核对依据。#99 仍为开放草稿，H08 正式模式入口待 H10 接入。新版保留相同容量，增加版本/后继结构校验，并把合法 `Retry-After` 秒数交给上层。
 
 ## 基线和现状审查
 
-核对了根目录协作规范和 README、[SRS](../requirements/软件需求规格说明书.md)、[设计变更日志](../standards/design-change-log.md)、接口契约与评审说明、11 月 27 日项目和硬件交接、硬件详细设计与任务路线 v1.1、[H00](../../hardware/docs/h00-interface-decisions.md)、[H04](../../hardware/docs/ui-flow.md)、[H05](../../hardware/docs/mock-contract.md)，以及下列源码、DDL、迁移、种子、测试与桌面/移动端入口。H00 的逐项实现表基于旧 SHA，按下表校准。远程 [#31](https://github.com/MumLauds/202610-zhiya/pull/31)（会话）、[#43](https://github.com/MumLauds/202610-zhiya/pull/43)（儿童模式）、[#48](https://github.com/MumLauds/202610-zhiya/pull/48)（受控图片）、[#34](https://github.com/MumLauds/202610-zhiya/pull/34)（H00/H01）、[#39](https://github.com/MumLauds/202610-zhiya/pull/39)（H02）、[#45](https://github.com/MumLauds/202610-zhiya/pull/45)、[#94](https://github.com/MumLauds/202610-zhiya/pull/94)、[#95](https://github.com/MumLauds/202610-zhiya/pull/95)（本地资源及 Mock）已合并。执行时开放的 [#93](https://github.com/MumLauds/202610-zhiya/pull/93) H07 和 [#98](https://github.com/MumLauds/202610-zhiya/pull/98) H06 为 Draft，[#97](https://github.com/MumLauds/202610-zhiya/pull/97) Agent 2.0 待合并。H08 有本地分支。H09 仅依赖 H00。若 #97 先进入主线，H10 要复查互动事件、Agent 及来源校验。
+核对了根目录协作规范和 README、[SRS](../requirements/软件需求规格说明书.md)、[设计变更日志](../standards/design-change-log.md)、接口契约与评审说明、11 月 27 日项目和硬件交接、硬件详细设计与任务路线 v1.1、[H00](../../hardware/docs/h00-interface-decisions.md)、[H04](../../hardware/docs/ui-flow.md)、[H05](../../hardware/docs/mock-contract.md)，以及下列源码、DDL、迁移、种子、测试与桌面/移动端入口。H00 的逐项实现表基于旧 SHA，按下表校准。远程 [#31](https://github.com/MumLauds/202610-zhiya/pull/31)（会话）、[#43](https://github.com/MumLauds/202610-zhiya/pull/43)（儿童模式）、[#48](https://github.com/MumLauds/202610-zhiya/pull/48)（受控图片）、[#34](https://github.com/MumLauds/202610-zhiya/pull/34)（H00/H01）、[#39](https://github.com/MumLauds/202610-zhiya/pull/39)（H02）、[#45](https://github.com/MumLauds/202610-zhiya/pull/45)、[#94](https://github.com/MumLauds/202610-zhiya/pull/94)、[#95](https://github.com/MumLauds/202610-zhiya/pull/95)（本地资源及 Mock）已合并。执行时开放的 [#93](https://github.com/MumLauds/202610-zhiya/pull/93) H07 和 [#98](https://github.com/MumLauds/202610-zhiya/pull/98) H06 为 Draft，[#97](https://github.com/MumLauds/202610-zhiya/pull/97) Agent 2.0 已合并，第三轮核对含 #116 的最新主线。H09 仅依赖 H00。
 
 下表的测试列是已读到的仓库覆盖。执行记录见 [H10 交接](../../hardware/docs/h09-h10-handoff.md)。
 
@@ -17,16 +17,32 @@
 | 认证与统一错误 | [main.py](../../backend/app/main.py) 注册 auth、profiles、storybook、reading、guidance、voice 路由，安装错误处理与 requestId。 [auth.py](../../backend/app/api/v1/auth.py) `set_session_cookies`、`_identify`、`authorized_db` 以 Secure/HttpOnly/SameSite=Lax 的 `zhiya_session` 认证，`zhiya_csrf` 可由 Web 读取并作为 `X-CSRF-Token` 回传。每次按摘要、时限、撤销、角色查库。ADMIN 仅在明确允许的入口。 | `test_auth_profiles.py` 注册、登录、注销、CSRF、过期及 ADMIN 隔离 | 当前 principal 只有 GUARDIAN / CHILD / ADMIN。设备走独立鉴权入口和明确的专属投影，复用同一业务授权规则。 |
 | API-008 / 009 书架与详情 | [storybooks.py](../../backend/app/api/v1/storybooks.py) `list_storybooks`、`readable_story_version`、`version_object` 对本人私有内容和 CHILD grant 过滤。书架轻量。详情含页和已审核分支，家长有额外续写数据。已固定、审核过的退役版本可按现有会话/授权规则读取，WITHDRAWN 拒绝。 | `test_storybooks.py` 书架可见性、退役、隔离，`test_child_mode.py` 授权书单 | A 仅投影一个固定版本的当前页，排除 Web 书架、完整详情和编辑预览。 |
 | API-011 / 013 创建与恢复 | [reading_sessions.py](../../backend/app/api/v1/reading_sessions.py) `create_session` 仅 GUARDIAN + CSRF，核对本人档案和合格版本，普通创建支持 `clientRequestId`，另有续写原子切换。 `get_session`、`owned_session` 检查会话归属、版本及 CHILD 的 grant+profile+version。CHILD 读取当前页事件及可选答案，家长可读历史、小结、档案 ID。 | `test_storybooks.py` 创建/恢复/历史，`test_continuations.py` 续写，`test_child_mode.py` 当前页投影 | A 由 Web 启动会话；设备恢复经 assignment，省去历史、报告、档案 ID。续写新会话须重新授权。 |
-| API-015 事件 | `ReadingEvent`、`save_reading_event`、`replay_execution` 支持 STARTED、PAGE_CHANGED、ANSWER、FEEDBACK。STARTED 只能从 CREATED；PAGE_CHANGED 只能到当前页 `defaultNextPageNumber`。ANSWER/FEEDBACK 与当前页及状态相关，儿童答案受选项限制。写入记录事件及 revision，重放查 `request_executions`。 | `test_storybooks.py` 同键、并发、未知结果，`test_answer_revision.py` 修订，`test_interactions.py` 互动 | 首版建议仅合法下一页。需要在线回看的场景另行评审。 |
-| API-016 / 017 / 018 问答、引导与分支 | [guidance.py](../../backend/app/api/v1/guidance.py) `process_question_or_guidance`、`finish_guidance` 校验当前页/修订/状态，保存 ASK/QUESTION/FEEDBACK。亲子自由问题先筛隐私及安全，CHILD 只接受两个受限短问题。[reading_agent.py](../../backend/app/services/reading_agent.py) `answer_question`、`run_agent` 约束适龄及阅读语境。 `choose_branch` 仅接受本页、同固定版本的已审核分支。 | `test_interactions.py` 选择、页面、敏感输入、晚到结果及模型重放，`test_reading_agent.py` 内容规则 | 问答候选只开放短题且由家长监督。引导、回答、反馈和剧情分支各自保持拒绝，列作扩展评审。 |
+| API-015 事件 | `ReadingEvent`、`save_reading_event`、`replay_execution` 支持 STARTED、PAGE_CHANGED、ANSWER、FEEDBACK。STARTED 只能从 CREATED；PAGE_CHANGED 只能到当前页 `defaultNextPageNumber`。ANSWER/FEEDBACK 与当前页及状态相关，儿童答案受选项限制。写入记录事件及 revision，重放查 `request_executions`。 | `test_storybooks.py` 同键、并发、未知结果，`test_answer_revision.py` 修订，`test_reading_guidance.py` 互动 | 首版建议仅合法下一页。需要在线回看的场景另行评审。 |
+| API-016 / 017 / 018 问答、引导与分支 | [guidance.py](../../backend/app/api/v1/guidance.py) `process_question_or_guidance`、`finish_guidance` 校验当前页/修订/状态，保存 ASK/QUESTION/FEEDBACK。亲子自由问题先筛隐私及安全，CHILD 只接受两个受限短问题。[reading_agent.py](../../backend/app/services/reading_agent.py) `answer_question`、`run_agent` 约束适龄及阅读语境。 `choose_branch` 仅接受本页、同固定版本的已审核分支。 | `test_reading_guidance.py` 选择、页面、敏感输入、晚到结果及模型重放，`test_reading_agent.py` 内容规则 | 问答候选只开放短题且由家长监督。引导、回答、反馈和剧情分支各自保持拒绝，列作扩展评审。 |
 | API-019 结束 | `finish_session` 依赖会话归属、revision、clientEventId。客户端 reason 只接受 USER_FINISH。TIME_LIMIT 由服务端结算，CONTINUED 是续写切换结果。既有家长和有效 CHILD 有各自的响应投影。 | `test_storybooks.py` 重放及结束/翻页竞争，`test_child_mode.py` 到期结算 | 设备退出是本地操作。Web 家长控制结束。设备业务完成权单独待决，撤销不应触发结束。 |
 | API-020 / 021 设儿童模式与家长解锁 | `update_mode_settings` 仅家长 + CSRF，CREATED 时创建 grant 和获准版本，转换至 CHILD_SOLO、吊销该家长 Web session、签发 CHILD cookie；另一有效家长会话可缩短授权。 `parent_unlock` 使用 CHILD cookie+CSRF、所属家长密码和限流，允许已到期但未撤销的 child grant 作为解锁上下文，撤销 grant 并签发新家长 cookie。注销及解锁调用 `revoke_grant_and_interrupt`。 | `test_child_mode.py` 角色门槛、缩短、过期、解锁、注销 | 设备不能切换模式/解锁。A 首发限定 PARENT_CHILD，若批准 CHILD_SOLO 扩展则引用原 grant、版本白名单及期限。 |
 | API-022 ASR | [voice.py](../../backend/app/api/v1/voice.py) `transcribe` 只收 multipart 的 `file/readingSessionId/pageNumber/revision`，认证后验证会话、页面、修订；转换和供应商调用前后复核，回复 `text/status/reliable`。 [audio_conversion.py](../../backend/app/audio_conversion.py) 当前上限 4 MiB、120 秒并支持格式转换。 | `test_voice_api.py` 边界/并发/失效，`test_voice_auth_integration.py` Cookie/CSRF 和撤销 | 候选缩短设备录音上限；现有 API-022 没有持久的同键去重收据，H13 前先决策计费与未知结果。 |
-| API-023 TTS | `synthesize` 通过 [schemas/voice.py](../../backend/app/schemas/voice.py) 只收事件 ID 或会话、页、修订三件套（Web 页来源可选 preload）。 [voice_access.py](../../backend/app/services/voice_access.py) 检查版本、状态、grant、来源。成功/降级并具输出的 ASK/QUESTION/ANSWER/FEEDBACK 可作有效事件来源，ASK 受本次到页约束。返回 `audioUrl/expiresAt`。 | `test_voice_api.py` 来源、并发及撤回，`test_interactions.py` ASK 音频 | 设备仅允许当前页和经批准的本次到页 ASK 源。禁任意 text、预加载及其余事件源。 |
+| API-023 TTS | `synthesize` 通过 [schemas/voice.py](../../backend/app/schemas/voice.py) 只收事件 ID 或会话、页、修订三件套（Web 页来源可选 preload，家长同页 2.0 ANSWER 可用 readReply 朗读已保存回应）。 [voice_access.py](../../backend/app/services/voice_access.py) 检查版本、状态、grant、来源。成功/降级并具输出的 ASK/QUESTION/ANSWER/FEEDBACK 可作有效事件来源，ASK 受本次到页约束。返回 `audioUrl/expiresAt`。 | `test_voice_api.py` 来源、并发及撤回，`test_reading_guidance.py` ASK 音频 | 设备仅允许当前页和经批准的本次到页 ASK 源。禁任意 text、preload、readReply 和其他 Web 事件源。 |
 | API-024 受控媒体 | `media` 对图片走 `_read_story_image` 的 Web 鉴权，对音频走 [voice_auth.py](../../backend/app/services/voice_auth.py) 的 VoicePrincipal、[voice_media.py](../../backend/app/services/voice_media.py) 的进程内音频（TTL 300 秒）及来源复核。图片由 [story_media.py](../../backend/app/services/story_media.py) 校验并固定资源。支持预览、可选变体与原图回退；二进制均 `private, no-store`。缺图可为 null。图片 key 的现行语义是版/页，暂无设备会话约束。 | `test_controlled_media.py` 快照、图片鉴权/撤回、变体，`test_voice_api.py` 音频过期和跨主体 | 设备媒体必须同时绑定授权、会话、版与当前页/事件。图片的单独 Web 入口和仅携带 guardian/grant 的 VoicePrincipal 都不足以作为设备授权。 |
 | 数据库和种子 | [schema.sql](../../database/schema.sql) 以 `child_profiles.guardian_id` 表示家庭归属，`child_grants` 有签发 Web session、摘要、有效期和撤销字段，`child_grant_books` 固定允许版本，会话以 grant/profile 与 grant/version 复合外键约束 CHILD。事件、`request_executions` 保存幂等与修订；`event_evidence`、`admin_write_receipts` 用途各异。 [connection.py](../../backend/app/db/connection.py) 开启外键，[初始化](../../database/init_db.py)和[导种](../../database/import_seed.py)校验并固定媒体，[迁移说明](../../database/migrations/README.md)记录旧库行为。 | `database/tests/test_database.py`、`test_continuation_migration.py`、`test_controlled_media.py` | 没有设备、配对、凭证撤销或设备审计模型。把上游引用和设备操作标记作为 H10 提案。 |
 | 桌面/移动端 | 桌面 [client.js](../../frontend/src/api/client.js)、[auth.js](../../frontend/src/api/auth.js)、[useZhiya.js](../../frontend/src/stores/useZhiya.js) 管理 Web Cookie、CSRF、角色恢复、儿童模式与解锁。移动 [App.vue](../../frontend/mobile/App.vue) 管理目录和会话入口，[client.js](../../frontend/mobile/api/client.js)、[readingSessions.js](../../frontend/mobile/api/readingSessions.js) 复用 Cookie/CSRF，[readingSessionMachine.js](../../frontend/mobile/services/readingSessionMachine.js) 以原键、修订和会话读回恢复。 | `frontend/src/api/client.test.js`、`frontend/src/stores/useZhiya.test.js`、`frontend/tests/readingSessionMachine.test.js`、`frontend/mobile/App.test.js` | Web 家长增加授权/撤销入口。设备独立处理状态与原键恢复，不共享浏览器认证。 |
 | H04/H05 | [ui-flow](../../hardware/docs/ui-flow.md) 是交互设计。[mock/server.py](../../hardware/mock/server.py) 加载 5 个固定 fixture，`demoOnly=true`。H03/H05 已有 104 个本地内页和 `localPageAsset` 映射，仍可能显示缺图占位。 | `hardware/tests/mock/test_mock.py`、`hardware/tests/assets/test_page_assets.py` | 本地资源路径不能映射为正式媒体 key。H09 样本独立于 H05 server 和固件。 |
+
+
+### 第三轮证据与风险
+
+源码链接固定到审查 SHA。旧工作树基于 `48844b2`，以下以远程 `main` 的实际代码为准。审查了 #97、#103、#105、#107、#108、#102、#116、#109 的合并代码，以及主线 [接口文档](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/docs/design/api-contract.md)、[自然对话设计](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/docs/yaya-natural-conversation-design.md)、[授权/回退验收](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/docs/production-readiness/authorization-fallback-acceptance.md)、[发布与回滚](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/docs/production-readiness/deployment-and-rollback.md)和现有测试。下列风险针对 H10 接入，评级是本轮评审建议。
+
+| 风险 | 最新实现及证据 | 现有测试 | 第二轮缺口与第三轮候选决策 |
+| --- | --- | --- | --- |
+| P0 家长/设备/出站授权混用 | [profiles.py](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/api/v1/profiles.py#L178) GET/PUT/DELETE 仅本人 GUARDIAN，写校验 CSRF，成功 200 + no-store。告知 `yaya-parent-v2`，30 天，时间字段为 Unix 毫秒或 null。有效重复 PUT 沿用原记录。本人主动按当前告知确认且历史纪录尚未到期时，补齐元数据、生成新代次并保留原到期。DELETE 重复可用。 | `test_auth_profiles.py`、`test_yaya2_enrolled_family_must_grant_and_keep_consent_per_profile`、桌面和移动授权 UI 测试 | 原设备代次只约束配对。H09-11 审批出站独立门槛、失败关闭与最小能力投影。授权路径以主线源码及契约 Markdown 为准，当前机器可读 v0.4 JSON 尚未列该管理端点。 |
+| P0 部署资格、异常记录与版本漂移 | [yaya_agent_config.py](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/services/yaya_agent_config.py#L80) off/allowlist/default、双名单及全局批准，固定北京 `qwen3.8-flash`。 [pin_new_session](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/db/yaya_agent.py#L79) 按家长部署入组固定新会话（含续写），无需档案 consent 才 pin。已有会话保留原路径。 [check_consent](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/db/yaya_agent.py#L110) 核有效期、合法 grant 时间、告知、非空代次/期望代次。有效期可判定已过为 EXPIRED，其余存量不齐为 REVIEW_REQUIRED。当前部署参数未从线上确认。 | `test_default_enrollment_needs_release_approval_and_separate_credentials`、`test_yaya2_migration_pins_existing_and_new_sessions`、`test_reservation_and_dispatch_require_current_consent_metadata` | 原问答表没有固定 Agent 版/授权修复边界。H09-11 候选只对已固定 2.0 的合法会话启用设备 ASK，旧会话继续阅读，不改绑或接旧付费模型。 |
+| P0 不同授权代次的历史、提交及回读 | [reading_context](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/services/yaya_agent.py#L279) 从合法到页事件取已读书证，现行语音/书证资格另查；Web 发言取同会话/版本/页/到页、晚于 grant 起点、同代次的 2.0 ASK/ANSWER，最近四个合格查询候选再过滤；来源归因查完整当前访页，仅返回是否已确认提及。助手回复不是儿童原话。 [finish_guidance](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/api/v1/guidance.py#L94) 校验 Web 权限、revision/页和执行标识，绑定原代次；[finalize_answer_reply](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/api/v1/reading_sessions.py#L935) 校验 Web 权限与已提交结果。两者不以读取最新 consent 作为额外写回门槛；旧事件可作为 Web 历史存在，但新代次查询过滤。 | `test_inflight_turn_is_excluded_after_consent_changes`、`test_incomplete_consent_blocks_provider_and_history`、`test_yaya2_idea_attribution_uses_child_history` | 原草案只复核设备代次和访页。H09-11/12 候选增加出站许可的原代次复核，设备 ASK 标记来源并与 Web 模型历史隔离。 |
+| P0 重派与重复扣费 | [reserve_or_reason/_reserve/settle](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/db/yaya_agent.py#L208) 在写事务复核代次及 UTC 日、家长/会话量和 lease；[YayaAgent.turn](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/services/yaya_agent.py#L723) 使用 requestId 作账本 call_id，派发前再复核，供应商结果后结算。已确认派发拦截时结 0；缺 usage 保留预留，释放 lease。账本默认 2 个 UTC 日，限额/保留可配置。 [request_executions](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/database/schema.sql#L198) 和 [replay_execution](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/api/v1/reading_sessions.py#L659) 管业务幂等、RUNNING、原结果/UNKNOWN，不保存外部发送权。 | `test_yaya_budget.py`、`test_reading_session.py`、`test_yaya2_timeout_replays_original_and_allows_new_explicit_turn` | 原设备收据与共享账本关系未定义。H09-12 审批持久关联、单一计费权威、崩溃结算及跨日保留。 |
+| P1 回退与前端状态 | [guidance.py](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/api/v1/guidance.py#L147) 2.0 API-016 家长亲子场景走 `turn` 且关闭追问，保存 ASK 并增加 revision；2.0 API-017 本地引导，保存 QUESTION/FEEDBACK，沿用固定儿童选项；[API-015](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/api/v1/reading_sessions.py#L776) 家长 ANSWER 先落原回答再异步更新，追问可能再增 revision；旧会话保留旧链路，2.0 CHILD 问答走受限本地路径。Web ASK 许可拦截通常是已保存的 201 FALLBACK + `agentReceipt.reason`，原因也可能被优先的本地逻辑、资格或书源拦截覆盖。 [授权面板](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/frontend/src/components/YayaConsentPanel.vue) 提示联系管理员并保留撤回；[移动状态机](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/frontend/mobile/services/readingSessionMachine.js) 处理重放、超时和脱敏回执。 | `test_reading_guidance.py`、`test_yaya_agent2_api.py`、`YayaConsentPanel.test.js`、移动阅读测试 | H09-11 审批设备泛化错误和安全回退。Web 回执不是设备授权或数据契约。 |
+| P0 语音授权与私有媒体 | [voice.py](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/api/v1/voice.py) / [voice_access.py](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/backend/app/services/voice_access.py) Web Cookie、来源和 grant 前后复核，ASR 的 4 MiB/120 秒与 TTS 的进程内复用不等于持久设备去重。音频 TTL 300 秒，受来源复核；图像路径/格式独立。Agent 档案许可只覆盖芽芽 2.0 文本。 | `test_voice_api.py`、`test_voice_auth_integration.py`、`test_controlled_media.py` | H09-13 候选独立签批 ASR/TTS 治理；绑定来源/全部适用代次，禁止把 Agent 同意用作语音许可。 |
+| P1 轮询/传输与 P2 演示可用性 | #99 的正式鉴权 seam 默认拒绝，单网络 owner、TLS/时钟校验、共享截止、POST 最多一次、媒体限流式。#98 `reader_core`、`reader_ui.c`、`reader_media.c` 用演示目录、版本/页及异步代次隔离，解码 Baseline JPEG。#93 `board_audio` 公开录音/播放/停止/清理/WAV 头，尚无安全分块录音读取。 | [#99](https://github.com/MumLauds/202610-zhiya/pull/99) 网络回归、#98 读页/解码及异步回归、#93 音频主机记录，实板/组合余量另验 | H09-09/10 维持硬截止及 DTO，H09-13 审批录音与图片格式，避免把本地 DEMO 当在线成功。 |
+
 
 ## 方案比较
 
@@ -107,10 +123,10 @@ sequenceDiagram
 | DELETE `/api/v1/devices/pairing-sessions/{pairing_id}` | GUARDIAN + CSRF、近期登录验证和授权所有权，空体；建议 5 分钟内交互式重登。API-002 可重登签发 Web 会话；main 暂无可检查的签发/重认证时间，需要 H10 增加服务端证据。 | 204，覆盖 pending 取消或 active 撤销。 | 本人同代次重复撤销仍 204；不存在/跨家庭 404、近期登录不足 403 `REAUTH_REQUIRED`。与 claim 串行；若 claim 先提交，则撤销其 token。记录一次状态转移。 |
 | POST `/api/v1/devices/me/events` | Bearer + `reading:page-change`。JSON `eventType:"PAGE_CHANGED", pageNumber:Id, expectedRevision:Rev, clientEventId:string(1–64)`，只许当前页的合法后继。 | 201 `interactionEventId:Id, revision:Rev`。 | 401/403/404/409/413/422/503/504。与 Web 共用会话操作和事务。按设备授权代次隔离回放权限，记录对应该事件的设备操作。 |
 | POST `/api/v1/devices/me/questions`（二阶段） | Bearer + `reading:ask`。JSON `pageNumber:Id, expectedRevision:Rev, clientEventId:string(1–64), inputText:string(1–200)`，首轮只允许「这一页发生了什么？」或「故事里有谁？」。 | 201 `interactionEventId:Id, revision:Rev, status:GENERATED/FALLBACK/BLOCKED, outputText:string`。BLOCKED 使用安全提示内容，不返回可播事件能力。 | 422 校验失败、409 状态冲突、429 配额拒绝、504 结果未知。付费调用前后查授权及到页，按原键执行；审计仅记状态及计费调用标记。 |
-| POST `/api/v1/devices/me/voice/transcriptions`（二阶段） | Bearer + `voice:asr`。multipart `file` 二进制，`readingSessionId/pageNumber/revision` 十进制字段，另候选 `Idempotency-Key` 头（1–64 字符）。设备短录音候选 10 秒、384 KiB；最终格式和限额由 H07/H13 与后端核定。 | 200 `text:string, status:"RECOGNIZED", reliable:boolean`。低可信或非允许短题不自动派发问答。 | 401/403/404/409/413/415/422/429/503/504，复用语音错误映射及同键计费占位，禁止从未知结果自动重发。录音不入审计。 |
-| POST `/api/v1/devices/me/voice/syntheses`（二阶段） | Bearer + `voice:tts`，同上候选幂等头。JSON 恰为 `{interactionEventId:Id}`（本设备授权中当前次到页的可播 ASK）或 `{readingSessionId:Id,pageNumber:Id,revision:Rev}`。无 text、preload、声线选择。 | 201 `audioUrl:string, expiresAt:time`，URL 为对应设备媒体相对路径，期限取媒体及有效授权中较早者。 | 401/403/404/409/422/429/503/504。核验来源、同键计费和媒体授权，记录受控事件/页来源及结果。 |
+| POST `/api/v1/devices/me/voice/transcriptions`（二阶段） | Bearer + `voice:asr`。multipart `file` 二进制，`readingSessionId/pageNumber/revision` 十进制字段，另候选 `Idempotency-Key` 头（1–64 字符）。设备短录音候选 0.5–10 秒、16 kHz 单声道 PCM16 WAV，384 KiB 文件防护上限；格式、multipart 上限及独立语音许可见下文。 | 200 `text:string, status:"RECOGNIZED", reliable:boolean`。低可信或非允许短题不自动派发问答。 | 401/403/404/409/413/415/422/429/503/504，复用语音错误映射及同键计费占位，禁止从未知结果自动重发。录音不入审计。 |
+| POST `/api/v1/devices/me/voice/syntheses`（二阶段） | Bearer + `voice:tts`，同上候选幂等头。JSON 恰为 `{interactionEventId:Id}`（本设备与适用出站许可的当前代次、本次到页的可播 ASK）或 `{readingSessionId:Id,pageNumber:Id,revision:Rev}`。无 text、preload、声线选择。 | 201 `audioUrl:string, expiresAt:time`，URL 为对应设备媒体相对路径，期限取媒体及有效授权中较早者。 | 401/403/404/409/422/429/503/504。核验来源、同键计费和媒体授权，记录受控事件/页来源及结果。 |
 | GET `/api/v1/devices/me/media/{resource_key}` | Bearer + `media:image` 或 `media:audio`，空体。候选资源键为服务端不透明引用，1–256 B 的 `[A-Za-z0-9_-]`，登记为授权/会话/版本/页或当前到页事件范围。图片变体由固件/媒体负责人决定，草案无 query。 | 200 二进制与真实 `Content-Type`，`private, no-store`；图片格式和大小由 H12 核定。 | 401/403/404（错会话/页/版本、过期、失效来源）/503 安全读；同键须实时复核。审计拒绝与聚合读取，无原始 key。 |
-| GET `/api/v1/devices/me/paid-operations/{operation}`（二阶段） | Bearer + 对应原动作 scope；路径 `operation` 为 `ask`、`asr` 或 `tts`。头 `Idempotency-Key` 取原 `clientEventId` 或原语音幂等键，无请求体。 | 200 `{state:"SUCCEEDED",result:原成功 data 或 null}` 或 `{state:"FAILED",error:{code,message}}`。 | 401/403/404/409/429/503/504，复核代次和来源。只读，无供应商调用或额度消耗。 |
+| GET `/api/v1/devices/me/paid-operations/{operation}`（二阶段） | Bearer + 对应原动作 scope；路径 `operation` 为 `ask`、`asr` 或 `tts`。头 `Idempotency-Key` 取原 `clientEventId` 或原语音幂等键，无请求体。 | 200 `{state:"SUCCEEDED",result:原成功 data 或 null}` 或 `{state:"FAILED",error:{code,message}}`。 | 401/403/404/409/429/503/504，复核设备与适用出站许可代次和来源。只读，无供应商调用或额度消耗。 |
 
 A 省略持久 `/devices/{device_id}/binding`、常驻 heartbeat 和家庭书架。撤销按代次定位。任务字段 `childProfileId` 与 `grantId` 仅服务端使用。设备 DTO 如下，均必填，只有明示字段可为 null。
 
@@ -119,7 +135,38 @@ A 省略持久 `/devices/{device_id}/binding`、常驻 heartbeat 和家庭书架
 | `deviceId, readingSessionId, storybookId, storyVersionId, versionNumber` | 不透明设备标识、正整数业务 ID、版本序号。 |
 | `mode, status, expiresAt, currentPage, revision` | 首阶段固定 PARENT_CHILD、IN_PROGRESS；返回有效授权截至时间及权威页/修订。 |
 | `page.text, page.imageRef, page.defaultNextPageNumber` | 当前页正文最多 768 B UTF-8；受控图片引用或 null；合法后继页或 null。先校验设备当前页，缺图用占位。 |
+| `capabilities, capabilityRevision` | 必填最小能力位及配对内递增提示版本，见下文。 |
 | `lastDeviceEvent` | null 或 `{clientEventId, interactionEventId, revision}`，仅该授权代次最近一次成功设备事件的最小回执。Web 并行写入不覆盖它。设备同一时刻仅一个待确认写入；其他设备及家长事件、文本、报告均不投影。 |
+
+
+
+### Agent 授权与设备能力（第三轮待批）
+
+H10-A 只开放 assignment、当前页图和合法下一页。配对、查询及撤销不写载入 Agent 档案授权。推荐阅读能力独立于 Agent/语音同意，设备上游整体失效才撤销所有能力。H10-B ASK、ASR、TTS 默认关闭，按项审批。服务端不信任设备提供的角色、档案、Agent 版本、许可或历史。
+
+| 判定层 | 权威来源、检查与期限 | 撤销及设备结果 |
+| --- | --- | --- |
+| 家长身份及会话所有权 | 签发/管理使用实时 Web GUARDIAN Cookie，写用 CSRF，撤销还需近期登录。设备从原签发会话和会话/档案归属派生，禁止把 Bearer 转成 Web principal。 | 家长注销或原签发会话失效后，设备整体失效，401 并清理。别家、同家其他档案或会话的资源统一不可见。 |
+| 会话、正式 CHILD grant、固定书版 | 每操作核同家长/档案、固定会话和版、当前页/访问、状态、revision 和合法后继。首版只有正在进行的 PARENT_CHILD。CHILD grant 的版本白名单、档案、时限和撤销仅用于以后单独获批的模式。 | 会话结束、档案删除、固定版撤回或模式脱离范围，401 并隐藏。只错目标/访页返回 404 或 revision 冲突 409。 |
+| 配对代次和 scope | 每次查设备 Bearer 摘要、服务器保存的代次、动作和候选 15 分钟有效期；签发时间/到期与现有设备上游取交集。 | 解绑、重配停用旧代次的执行/结果/媒体。单纯重配不改变 Agent 代次。 |
+| Agent 版本与部署资格 | 读取现有会话 pin 和实时部署资格，候选 ASK 限 pin 2.0、家长监督和可出站的馆藏书证。部署 off、名单移除或缺 pin 均禁止该 ASK 出站。 | 原会话版本固定。任何一关失败不向旧模型、其他模型或其他角色转派。正常阅读可继续。 |
+| 档案 Agent 出站许可 | 当前档案的活跃确认、告知、grant 起点、到期（正常确认 30 天）和 `consent_generation`，在取历史、预留、派发前、设备写回、回执和 ASK 派生媒体时核对应原代次。 | 撤回、过期和重授使旧任务不可交付，即使设备未重配。合法历史按 Web 规则保留。明细仅由家长 Web 查看。 |
+| 语音供应商许可 | ASR/TTS 分别要求批准的独立处理范围、当前来源及家长许可；ASK 派生音频同时要求原 ASK 的 Agent 许可和当前语音许可。 | 可继续当前页图文。撤销受影响的录音、转写、音频和在途任务，独立许可的其他操作按各自条件判定。 |
+| 内容与费用 | 当前访页书证/许可、短题、适龄筛查、同键幂等、共享 Agent 账本和设备开销门槛由服务端判定，不写入凭证。 | 内容阻断、已批准本地回退、费用拒绝与未知执行按下表分别处理。已发生外部调用据实结算。 |
+
+候选沿用 11 个端点，只给 assignment 增加必填 `capabilities:{ask,asr,tts}`，值为 `AVAILABLE` 或 `UNAVAILABLE`，以及 `capabilityRevision:Rev`。H10-A 返回全关闭与 0。展示许可是提示，实际操作始终实时检查。候选版本号仅在配对代次内递增；服务端比较隐藏的许可及策略依赖，即使两次轮询之间有撤回再授、有效位没有净变化，也递增。允许同一阅读 revision 上更新能力，旧配对、旧阅读 revision、旧能力版本、取消或迟到响应不能复开。能力变化清除既有可选功能产物，用户可在通过新快照后重新开始仍获准的其他操作。设备发起可选操作时在 RAM 关联当时的 capabilityRevision 和访页，回调只可更新仍匹配的视图。无法给出可信能力版本时拒绝整个快照。此字段不携带或编码 `consent_generation`、档案 ID 或告知详情。独立能力查询会争用单网络通道，首版保留在 assignment。
+
+| 条件 | 主线 Web 语义 | 候选设备结果与提示 |
+| --- | --- | --- |
+| 无许可、已过期、待核对 | GET 分别 NOT_GRANTED / EXPIRED / REVIEW_REQUIRED；2.0 出站可为 `PROFILE_CONSENT_REQUIRED` 安全回退。元数据异常包括缺代次、缺/未来 grant、旧告知版本和无法成立的期限。 | 相关能力 UNAVAILABLE，操作或本代次的旧收据访问 403 `CAPABILITY_UNAVAILABLE`，提示「暂不可用，请家长在网页查看」。不传 Web 枚举/原因或自行确认；仍可读图文。 |
+| 部署关停/未准入、旧版、语音许可不满足 | Web 依原版本/路径及负责人策略，`deploymentEligible` 与档案同意分开。 | 受影响操作统一 403，禁止临时放宽或重新 pin。 |
+| 重配、重授、换页、旧媒体 | Web 历史的展示、提示、出站上下文判定各自独立。 | 旧设备 Bearer 401；新有效凭证查旧代次/访页收据或媒体 404。原许可丢失时同一设备的相关操作 403；读取不重新派发。 |
+| 授权/账本依赖故障、预算、内容 | 实际回执可区分 `BUDGET_LEDGER_UNAVAILABLE`、次数/并发和 `SAFETY_BLOCK`。 | 仅可选依赖失败时 assignment 可返回阅读，受影响能力关闭，操作 503 `DEPENDENCY_UNAVAILABLE`；共享预算、并发与设备配额见费用段。内容拒绝不出站；经批准的纯本地安全回应可为 FALLBACK/BLOCKED，禁作为可播 ASK。 |
+| HTTP/TLS/业务不可达、设备自身授权失效 | 上游连接失败和设备凭证的有效性不同。 | assignment 失败按显示硬截止清理。设备 401 停录、停播、清凭证及所有私有数据；纯能力关闭无需移除有效图文/下一页。 |
+
+ASK 设备入口只接受两条获准短题，校验服务端固定版本、当前访问的到页事件、`revision`、设备与许可两代次。H10-B 候选复用 Agent 输入/输出筛查与当前书证的安全谓词；设备模型上下文仅本次获准短题、当前页及经验证的已读书证，不携带 Web 或设备历史对话。服务端保存来源、到页、Agent 版和双代次。已接受的设备 ASK 可作为标记来源的阅读事实给 Web 家长展示；明确排除出站历史资格和「儿童说过」归因，不能只依赖当前表中的 consent 标签实现隔离。若后来批准共享历史，另审真实说话者证明、同访页、同许可代次且严格晚于授权起点及适龄过滤。设备不接收 Web `agentReceipt`、历史或费用详情。
+
+浏览器既有的主动 PUT 保留原业务规则。许可异常联络管理员，修复/迁移必须核证原授权并单独人工批准、留审计，设备不造代次、不延长记录。设备操作中既无合规许可也无审批允许的本地应答时，返回 403 或依赖错误，不生成假成功。成功 201 `GENERATED` 只用于通过校验的真实回答；批准的本地安全回退为 `FALLBACK` 或 `BLOCKED`，技术中断、未知结果和未确认费用按各自错误处理。仅合法 `GENERATED` 设备 ASK 候选可作后续 TTS 来源。
 
 
 ### 按 H08 DTO 校验
@@ -161,7 +208,50 @@ A 省略持久 `/devices/{device_id}/binding`、常驻 heartbeat 和家庭书架
 
 结果不明时先读 assignment 判定权限及当前页，再以原键走只读收据。`RESERVED` 或 `DISPATCHED` 返回 409 `REQUEST_IN_PROGRESS` 和 `Retry-After`，候选在 10 秒内最多查三次，仍不明则保留原键等待人工确认；无收据 404 仍不能证明未送达。重复 POST 只返回同键同摘要的状态或原结果，异摘要返回 409 `IDEMPOTENCY_CONFLICT`；临时成功结果不可取时，POST 返回 409 `PAID_RESULT_UNAVAILABLE`，GET 继续报告成功及 null。旧页、失效凭证及其他代次不得读取收据。收据与额度记录保留到结算结束并超过重放窗口（候选至少会话结束后 24 小时）。
 
-额度计入设备 adapter 发起的付费调用。预算候选为单会话跨代次累计 12 次供应商调用，单项 ASR 4、ASK 4、TTS 6；家庭滚动一小时 40 次。单会话同时只允许一个付费执行；家庭每分钟最多准入 4 个新键，同一会话/操作/到页/来源的新键至少间隔 10 秒。来源由服务端归并，ASR 按本次到页、ASK 按本次到页与获准短题、TTS 按批准页面或事件及服务端语音配置；原始音频摘要只参与同键请求校验。有未结算 `UNKNOWN` 的同一来源不能换键重试。换凭证、重连、重启或设备并行不会重置预算。每次取得外部调用发送权即占额度，包括可能已送达的未知调用，关闭 SDK 自动重试。缓存命中与只读查询不扣供应商额度，仍设请求频率上限。会话硬预算返回 429 `PAID_BUDGET_EXHAUSTED`（`retryable:false`）；短时限流返回 429 `RATE_LIMITED` 和 `Retry-After`；同来源未知阻断返回 409 `PAID_SOURCE_UNRESOLVED`（`retryable:false`）。可识别的纯读依赖故障用 503 `DEPENDENCY_UNAVAILABLE`（`retryable:true`，可带 `Retry-After`），不延长私有显示。
+额度计入设备 adapter 发起的付费调用。预算候选为单会话跨代次累计 12 次供应商调用，单项 ASR 4、ASK 4、TTS 6；家庭滚动一小时 40 次。单会话同时只允许一个付费执行；家庭每分钟最多准入 4 个新键，同一会话/操作/到页/来源的新键至少间隔 10 秒。来源由服务端归并，ASR 按本次到页、ASK 按本次到页与获准短题、TTS 按批准页面或事件及服务端语音配置；原始音频摘要只参与同键请求校验。有未结算 `UNKNOWN` 的同一来源不能换键重试。换凭证、重连、重启或设备并行不会重置预算。每次取得外部调用发送权即占额度，包括可能已送达的未知调用，关闭 SDK 自动重试。缓存命中与只读查询不扣供应商额度，仍设请求频率上限。会话硬预算返回 429 `PAID_BUDGET_EXHAUSTED`（`retryable:false`）；短时限流返回 429 `RATE_LIMITED` 和 `Retry-After`；同来源未知阻断返回 409 `PAID_SOURCE_UNRESOLVED`（`retryable:false`）。共享 Agent 的全局/家长/会话额度耗尽也映射 429 `PAID_BUDGET_EXHAUSTED`；共享并发忙映射短时 429，原键仍在执行则用 409 `REQUEST_IN_PROGRESS`。设备不取得限额详情。可识别的纯读依赖故障用 503 `DEPENDENCY_UNAVAILABLE`（`retryable:true`，可带 `Retry-After`），不延长私有显示。
+
+
+#### 已有账本与设备收据的边界（第三轮待批）
+
+| 权威记录 | 主线行为 | H10-B 复用/新增边界 |
+| --- | --- | --- |
+| `request_executions` / `interaction_events` | 以 scope/会话/原键唯一性及摘要隔离业务重放，持久执行标识防晚提交。ASK 可在成功时同事务写事件/修订/回执；Web ANSWER 已先合法提交，过期 RUNNING 可读回原结果。 | 设备共用会话业务幂等，服务端分命名空间映射原事件键，防 Web 或其他设备撞键跨读。验证原会话/版/访页/revision、双代次、执行标识及 digest 后，事件与设备业务终态同事务。保留已合法提交的家长历史。 |
+| `yaya_agent_calls` | 当前计费权威，按预留当天 UTC，实际 usage 可结算为微元；未知保持预留。默认 10,000,000 微元/日、家长 40、会话 20、并发 6，配置可变。过期 lease 释放并发槽，不能证明未发送。旧单位账本当日防出站。 | 设备 ASK 与 Web 共用限额及同会话竞争，仍只有一条真实费用记录；稳定服务端 `call_id` 一对一关联设备执行。ASR/TTS 各自核对供应商结算，Agent 账本不覆盖。第二轮设备预算是额外的访问限额，不重复计入真实费用。 |
+| 候选设备持久收据 | 目前无设备派发权、持久语音重放或跨代次设备额度。 | 记录 `配对代次 + 操作 + 原键`、规范摘要、原会话/版/页/访页/revision、适用的授权代次、唯一执行标识及稳定 call_id。只读查询不增加额度或派发，原键异体 409，不跨主体回读。ASR 原文留 RAM，收据存状态与最小引用。 |
+
+```mermaid
+sequenceDiagram
+    participant D as 设备
+    participant S as 会话与设备授权
+    participant L as Agent 账本
+    participant P as 供应商
+    D->>S: 已获准设备动作与原键
+    S->>S: 读取权威会话/访页/双代次，构建最小上下文
+    S->>S: 事务一，设备 RESERVED 与原键占位
+    S->>L: 事务二，复核双代次并预留 Agent 费用
+    Note over S,L: 候选同事务持久关联 call_id 与 DISPATCHED
+    S->>S: 实际派发前再次复核权限和当前访页
+    S->>P: 仅原 worker 发一次，网络边界不可逆
+    P-->>S: 结果和 usage 或未知
+    S->>L: 按原 call_id 和 UTC 预留日结算
+    S->>S: 复核双代次及执行标识，事务提交事件与收据
+    D->>S: assignment、原键收据或受控媒体读回
+    S-->>D: 再校验授权/来源，仅交付允许的投影
+```
+
+- **发送权**。建议在同一 SQLite 写事务内用可传连接的账本预留入口建立唯一 call_id、确认仍是原 worker、校验读写/双代次、扣设备额度并标记 DISPATCHED，提交后才有发送权。主线 `reserve_or_reason` 和 `settle` 各自打开连接，需 H10 审批最小改造。若拆成两事务，先持久确定唯一 call_id，再保留额度，持有原执行标识的 worker 仅在持久对账已完成后才可授予发送权。任一步落地不明则阻断派发，按同一 call_id 修复索引/结算，禁止新建调用。无法建立此不变量则维持 H10-B 关闭。
+- **崩溃和保留**。可证明还在 RESERVED 且未获发送权才释放设备预占；如果 Agent 已预留且能证明未发送，可按获批政策结 0，保持主线次数计数约定。DISPATCHED 崩溃/回执丢失则 UNKNOWN，未知仍保留额度和原账本估计；过期 lease 或 UTC 换日都不授予新派发权。结算失败只以原 call_id 核对并重试可证明的结算步骤，禁止再次访问供应商。业务写入失败可按原标识尝试短事务，确定未提交则记录失败和已产生费用，不确定则 UNKNOWN。保留无正文的去重记录超过两侧重放和结算窗口；Agent 金额记录被清理后也不能归零重派。金额和业务写回横跨事务，外部不可逆，无第三方绝对一次保证。
+- **撤销窗口**。上下文之后、预留之前撤销应拒绝，零新 Agent 预留和上游。预留后至真正发送前撤销，尽力拦截，已留预留按已证未发送处理。发送后只尝试取消并据实结算；设备/许可代次、访页、会话或 revision 失效时丢弃尚未合法提交的设备结果。合法提交保留在 Web 历史，设备的后续回执和音频首字节前仍复核。已出站或已在途的字节无法回收。轮询/页面硬截止不能取代服务端复核。
+- **设备失去原键**。重启/清 RAM 后请求中止，设备不生成替代键续跑。家长查看同一 Web 会话的已提交事件，无法证明结果时联系获准的后端支持按脱敏收据核对。不自动续跑、不重发音频或发言，人工确认也不能重用旧授权。
+
+
+### 语音和硬件边界（第三轮待批）
+
+- H07 #93 的 PCM16/16 kHz/单声道采集范围为 0.5–15 秒，峰值 240000 样本 / 480000 B PCM。标准 44 B WAV 头下最大 480044 B；multipart 头、边界和字段另计。H10-B/H13 候选仍收紧到 0.5–10 秒，最多 320000 B PCM / 320044 B WAV（同时受 384 KiB 文件防护上限），multipart 总体另设 400 KiB 候选上限并流式核验。H08 的 2 KiB 是 JSON POST，不可套用到音频。缺安全分块读取、H07/H08 实板协同和治理批准时保持关闭。
+- 继续使用 `file/readingSessionId/pageNumber/revision` 与原语音幂等头。录音需主动开始、可见、可取消并有家长监督。低可信或非获准短题的转写只做本地提示，不能自动上送 ASK；高可信也需确认且满足全部 Agent 授权。语音供应商留存、计费、数据传输及合成成人语音验收须各自审批。
+- API-024 图片可能 PNG/JPEG/WebP，#98 只验证本地 Baseline JPEG。H12 核类型、尺寸、字节、解码/字体并评审受控 JPEG 变体。TTS 禁止任意 text、音色注入、preload 和 Web 的 readReply，绑定当页来源或同次访页合法 ASK，引用、缓存和回执同时约束设备及适用出站代次。图、音、转写、token 只放受控 RAM，禁止持久化和普通日志。
+- H08 单网络 owner 上行音频或长媒体挤占轮询时，优先收尾或取消；无法获得新 assignment 就按 8 秒候选单调截止隐藏并停录/停播。取消已发请求仍可能产生计费 UNKNOWN。H11/H13 需要验证独立定时器、并发内存、迟到回调隔离与 UTF-8 整包，公开 DEMO 继续独立，不把演示当在线成功。
+
 
 ### 首版上一页及失败恢复（待批）
 

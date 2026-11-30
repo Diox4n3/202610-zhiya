@@ -1,6 +1,6 @@
 """DRAFT / 待团队评审 / 未实现. MOCK 样本一致性校验。
 
-2026-11-27, main 48844b2ee267bc539ed0580a358470beca13e449.
+2026-11-30, main cd9640aa6b62d7ac46c4649059f62b6db2bcd854, review c088338.
 DCL-025 / D-HW-03. H00 已合并，设备授权待团队批准。
 本工具只读取测试资料，无 HTTP、数据库、固件或供应商调用。
 """
@@ -39,6 +39,7 @@ ROUTES = {
 }
 ERROR_STATUS = {
     "AUTH_REQUIRED": 401,
+    "CAPABILITY_UNAVAILABLE": 403,
     "RESOURCE_NOT_FOUND": 404,
     "SESSION_CONFLICT": 409,
     "PAIRING_ALREADY_ISSUED": 409,
@@ -153,7 +154,9 @@ def validate_request(operation, request, actor):
     path_matches = re.fullmatch(PREFIX + path, request["path"])
     require(request["method"] == method and path_matches, "wrong method or path")
     auth = request["auth"]
-    require(auth == actor or (operation == "assignment" and auth == "WEB_COOKIE_ONLY"), "wrong auth label")
+    allow_missing_token = actor == "DEVICE_BEARER" and auth == "DEVICE_WITHOUT_TOKEN"
+    require(auth == actor or allow_missing_token or (operation == "assignment" and auth == "WEB_COOKIE_ONLY"),
+            "wrong auth label")
 
     body = request.get("json")
     if body is not None:
@@ -205,12 +208,15 @@ def validate_request(operation, request, actor):
 
 def validate_assignment(data):
     exact(data, "deviceId", "readingSessionId", "storybookId", "storyVersionId", "versionNumber", "mode", "status",
-          "expiresAt", "currentPage", "revision", "page", "lastDeviceEvent")
+          "expiresAt", "currentPage", "revision", "page", "lastDeviceEvent", "capabilities", "capabilityRevision")
     require(placeholder(data["deviceId"], "DEVICE_ID") and data["mode"] == "PARENT_CHILD"
             and data["status"] == "IN_PROGRESS", "assignment outside first-phase scope")
     for field in ("readingSessionId", "storybookId", "storyVersionId", "versionNumber", "currentPage", "revision"):
         require(integer(data[field], 0 if field == "revision" else 1), f"invalid assignment {field}")
     timestamp(data["expiresAt"])
+    require(integer(data["capabilityRevision"], 0), "invalid capability revision")
+    exact(data["capabilities"], *PAID_OPERATIONS)
+    require(set(data["capabilities"].values()) <= {"AVAILABLE", "UNAVAILABLE"}, "invalid capability states")
     page = data["page"]
     exact(page, "text", "imageRef", "defaultNextPageNumber")
     require(text(page["text"], PAGE_TEXT_MAX, allow_empty=True), "invalid page text")
@@ -315,21 +321,21 @@ def validate_case(case, matrix_ids):
     request, response = case["request"], case["response"]
     status = response["status"]
 
-    # The negative example is a valid page-source request with an extra text field.
     if invalid:
-        require(operation == "tts" and "text" in request["json"] and status == 422, "invalid negative control")
-        sanitized = {**request, "json": {key: value for key, value in request["json"].items() if key != "text"}}
+        prohibited = {"tts": {"text", "readReply"}, "questions": {"childProfileId", "consent_generation"}}.get(operation, set())
+        require(prohibited.intersection(request["json"]) and status == 422, "invalid negative control")
+        sanitized = {**request, "json": {key: value for key, value in request["json"].items() if key not in prohibited}}
         validate_request(operation, sanitized, actor)
         try:
             validate_request(operation, request, actor)
         except ValueError:
             pass
         else:
-            raise ValueError("TTS accepted an arbitrary text field")
+            raise ValueError("device accepted forbidden request authority or text")
     else:
         validate_request(operation, request, actor)
-    if request["auth"] == "WEB_COOKIE_ONLY":
-        require(status == 401, "Web cookie must not be a device principal in the examples")
+    if request["auth"] in {"WEB_COOKIE_ONLY", "DEVICE_WITHOUT_TOKEN"}:
+        require(status == 401, "device request without current bearer must be rejected")
     if status == success:
         validate_success(operation, response, request["path"])
     else:
@@ -508,6 +514,128 @@ def validate_visibility(examples, matrix_ids, duration):
 
 
 
+def validate_capability_examples(document, cases):
+    def assignment(case_id):
+        case = cases[case_id]
+        require(case["operation"] == "assignment" and case["response"]["status"] == 200,
+                "capability example must reference a successful assignment")
+        return case["response"]["json"]["data"]
+
+    for sample in document["capabilitySnapshotExamples"]:
+        exact(sample, "current", "incoming", "fresh", "samePairing", "accepted", "clearPaidCache")
+        current = assignment(sample["current"])
+        incoming = assignment(sample["incoming"])
+        same_resource = all(current[field] == incoming[field] for field in (
+            "deviceId", "readingSessionId", "storyVersionId",
+        ))
+        same_page_on_equal_revision = (incoming["revision"] != current["revision"]
+                                       or incoming["currentPage"] == current["currentPage"])
+        current_cap = current["capabilityRevision"]
+        incoming_cap = incoming["capabilityRevision"]
+        valid_version = (incoming_cap > current_cap or
+                         (incoming_cap == current_cap and incoming["capabilities"] == current["capabilities"]))
+        accepted = (sample["fresh"] is True and sample["samePairing"] is True
+                    and same_resource and same_page_on_equal_revision
+                    and incoming["revision"] >= current["revision"] and valid_version)
+        require(sample["accepted"] is accepted and sample["clearPaidCache"] is (accepted and incoming_cap > current_cap),
+                "unexpected capability acceptance or cleanup")
+    ready = assignment("agent-capabilities-ready")
+    off = assignment("agent-capabilities-read-only")
+    regranted = assignment("agent-capabilities-regranted")
+    require(ready["capabilities"] == regranted["capabilities"]
+            and off["capabilities"] == dict.fromkeys(PAID_OPERATIONS, "UNAVAILABLE")
+            and ready["revision"] == off["revision"] == regranted["revision"], "capability-only change mutated reading")
+    generic = "暂不可用，请家长在网页查看"
+    for case_id in ("ask-no-consent", "ask-review-required", "ask-deployment-ineligible",
+                    "ask-other-profile-consent", "ask-legacy-pinned", "asr-agent-only-consent", "tts-agent-only-consent"):
+        response = cases[case_id]["response"]
+        require(response["status"] == 403 and response["json"]["error"] == {
+            "code": "CAPABILITY_UNAVAILABLE", "message": generic, "retryable": False,
+        }, "device denial exposed detail or changed error semantics")
+    valid_ask = cases["ask"]["response"]["json"]["data"]
+    local_ask = cases["ask-local-fallback"]["response"]["json"]["data"]
+    tts = cases["tts"]["request"]["json"]
+    require(valid_ask["status"] == "GENERATED" and local_ask["status"] == "FALLBACK"
+            and tts["interactionEventId"] == valid_ask["interactionEventId"],
+            "approved ASK and local fallback require distinct playback policy")
+
+def validate_web_consent_rejections(examples, matrix_ids):
+    methods = [case["method"] for case in examples]
+    require(sorted(methods) == ["DELETE", "GET", "PUT"], "missing consent management denial")
+    for case in examples:
+        fields = ("matrix", "method", "path", "auth", "status", "code")
+        write_body = case["method"] == "PUT"
+        exact(case, *fields, *(("json",) if write_body else ()))
+        require(case["matrix"] in matrix_ids and case["path"] == "/api/v1/child-profiles/9100099/yaya-consent"
+                and case["auth"] == "DEVICE_BEARER" and case["status"] == 401
+                and case["code"] == "AUTH_REQUIRED", "device credential leaked into Web consent management")
+        if write_body:
+            require(case["json"] == {"confirmed": True, "noticeVersion": "yaya-parent-v2"},
+                    "negative control must use the valid Web confirmation shape")
+
+
+def validate_history_examples(examples):
+    gates = ("sameSession", "sameVersion", "sameVisit", "sameConsent", "afterGrant")
+    for sample in examples:
+        exact(sample, "origin", *gates, "allowed")
+        require(sample["origin"] in {"WEB_CONFIRMED_CHILD", "DEVICE_SHORT_QUESTION", "ASSISTANT", "UNKNOWN"}
+                and all(type(sample[gate]) is bool for gate in gates), "invalid history fixture")
+        admitted = sample["origin"] == "WEB_CONFIRMED_CHILD" and all(sample[gate] for gate in gates)
+        require(sample["allowed"] is admitted, "history attribution or consent mismatch")
+
+
+def validate_execution_examples(examples, matrix_ids):
+    order = ("CONTEXT", "RESERVED", "AGENT_RESERVED", "DISPATCHED", "SENT", "SETTLED", "COMMITTED", "DELIVERED")
+    pre_reservation_blocks = {
+        "MISSING_CONSENT", "NOT_ELIGIBLE", "MISSING_GENERATION", "MISSING_GRANT", "FUTURE_GRANT",
+        "OLD_NOTICE", "INVALID_EXPIRY", "EXPIRED", "DEPENDENCY_FAILURE", "WRONG_PROFILE", "SHARED_BUDGET",
+        "NO_VOICE_CONSENT",
+    }
+    ids = set()
+    for sample in examples:
+        exact(sample, "id", "matrix", "operation", "fault", "steps", "agentReservations", "supplierSends",
+              "businessEventWrites", "delivery", "recovery")
+        require(sample["id"] not in ids and sample["matrix"] in matrix_ids and sample["operation"] in PAID_OPERATIONS,
+                "duplicate or invalid execution sequence")
+        ids.add(sample["id"])
+        steps = set(sample["steps"])
+        require(sample["steps"] == [phase for phase in order if phase in steps] and "CONTEXT" in steps,
+                "unknown, out of order, or repeated execution step")
+        require(type(sample["agentReservations"]) is int
+                and sample["agentReservations"] == int("AGENT_RESERVED" in steps), "incorrect reservation count")
+        for phase, count, allowed_fault in (("SENT", "supplierSends", "CRASH"),
+                                            ("COMMITTED", "businessEventWrites", "EVENT_COMMIT_UNKNOWN")):
+            value = sample[count]
+            known = type(value) is int and value == int(phase in steps)
+            uncertain = (value is None and sample["fault"] == allowed_fault and sample["recovery"] == "UNKNOWN"
+                         and "DISPATCHED" in steps and phase not in steps)
+            require(known or uncertain, "incorrect or falsely certain fixture count")
+        ask = sample["operation"] == "ask"
+        require(("AGENT_RESERVED" not in steps or ("RESERVED" in steps and ask))
+                and ("DISPATCHED" not in steps or ("RESERVED" in steps and (not ask or "AGENT_RESERVED" in steps)))
+                and ("SENT" not in steps or "DISPATCHED" in steps)
+                and ("COMMITTED" not in steps or (ask and "SENT" in steps)), "sent or committed without a prerequisite")
+        require(sample["delivery"] is ("DELIVERED" in steps), "fixture delivery mismatch")
+        state = sample["recovery"]
+        fault = sample["fault"]
+        require(state in {"SUCCEEDED", "DENIED", "UNDELIVERABLE", "FAILED", "UNKNOWN"},
+                "unknown recovery state")
+        if fault in pre_reservation_blocks:
+            require(not steps.intersection({"AGENT_RESERVED", "DISPATCHED", "SENT", "COMMITTED", "DELIVERED"})
+                    and state == "DENIED", "blocked request crossed a paid boundary")
+        if state == "UNKNOWN":
+            require("DISPATCHED" in steps and not sample["delivery"], "uncertainty improperly delivered or retried")
+        if state == "SUCCEEDED":
+            require("SENT" in steps and (not ask or "COMMITTED" in steps) and sample["delivery"],
+                    "success missing original dispatch or commit")
+        else:
+            require(not sample["delivery"], "failure returned a protected result")
+    require({"revoke-before-reservation", "revoke-before-dispatch", "regrant-before-event-commit",
+             "device-repair-before-delivery", "old-key-after-utc-change", "event-commit-unknown",
+             "settlement-failure", "crash-after-authorized-dispatch"} <= ids, "missing required recovery examples")
+
+
+
 def main():
     document = json.loads((ROOT / "examples.json").read_text(encoding="utf-8"))
     require(document["namespace"] == "draft.device-authorization" and document["sampleData"] == "MOCK"
@@ -516,9 +644,13 @@ def main():
     matrix = (ROOT / "acceptance.md").read_text(encoding="utf-8")
     require(document["baselineMain"] in matrix and document["date"] in matrix, "baseline or date mismatch")
     validate_dto_boundaries(document)
-    require(document["reviewBaseline"].startswith("b336503") and document["h08DtoBaseline"] == "0a3ec8404ba80bd41894874ee24b21941989fe2d",
-            "missing second-review baselines")
-    matrix_ids = set(re.findall(r"^\| ([A-Z]\d{2}) ", matrix, flags=re.MULTILINE))
+    require(document["reviewBaseline"] == "c088338f2dd956305c51059c4a77bc6538acd70b"
+            and document["h08DtoBaseline"] == "0a3ec8404ba80bd41894874ee24b21941989fe2d",
+            "missing third-review baselines")
+    identifiers = re.findall(r"^\| ([A-Z]\d{2}) ", matrix, flags=re.MULTILINE)
+    matrix_ids = set(identifiers)
+    require(len(matrix_ids) == len(identifiers), "duplicate acceptance identifier")
+    require(len({(route[0], route[1]) for route in ROUTES.values()}) == 11, "changed or duplicate device route")
     cases = {}
     for case in document["examples"]:
         case_id = case["id"]
@@ -532,11 +664,20 @@ def main():
             "missing a success example for a draft route")
     validate_timeline(cases)
     validate_review_timeline(cases)
+    validate_capability_examples(document, cases)
+    histories = document["agentHistoryExamples"]
+    traces = document["executionTraceExamples"]
+    web_denials = document["webConsentRejectionExamples"]
+    validate_web_consent_rejections(web_denials, matrix_ids)
+    validate_history_examples(histories)
+    validate_execution_examples(traces, matrix_ids)
     visibility = document["visibilityExamples"]
     validate_visibility(visibility, matrix_ids, document["draftLimits"]["privateVisibilityMs"])
     boundaries = document["dtoBoundaryExamples"]
     print(f"DRAFT only: checked {len(cases)} HTTP examples, {len(ROUTES)} routes, {len(matrix_ids)} acceptance IDs, "
-          f"{len(visibility)} visibility examples and {len(boundaries)} DTO boundary examples.")
+          f"{len(visibility)} visibility, {len(boundaries)} DTO boundaries, "
+          f"{len(document['capabilitySnapshotExamples'])} capability, {len(histories)} history, "
+          f"{len(traces)} execution traces and {len(web_denials)} Web consent denials.")
 
 
 if __name__ == "__main__":

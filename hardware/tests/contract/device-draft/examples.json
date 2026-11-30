@@ -2,8 +2,8 @@
   "status": "DRAFT / 待团队评审 / 未实现",
   "namespace": "draft.device-authorization",
   "sampleData": "MOCK",
-  "baselineMain": "48844b2ee267bc539ed0580a358470beca13e449",
-  "date": "2026-11-27",
+  "baselineMain": "cd9640aa6b62d7ac46c4649059f62b6db2bcd854",
+  "date": "2026-11-30",
   "designChange": "DCL-025 / D-HW-03",
   "approval": "H00 已合并，设备授权待团队批准",
   "examples": [
@@ -149,7 +149,13 @@
               "imageRef": "mock-page-ref",
               "defaultNextPageNumber": 2
             },
-            "lastDeviceEvent": null
+            "lastDeviceEvent": null,
+            "capabilities": {
+              "ask": "UNAVAILABLE",
+              "asr": "UNAVAILABLE",
+              "tts": "UNAVAILABLE"
+            },
+            "capabilityRevision": 0
           },
           "requestId": "mock-request-assignment"
         },
@@ -319,7 +325,13 @@
               "clientEventId": "mock-page-1",
               "interactionEventId": 9100094,
               "revision": 4
-            }
+            },
+            "capabilities": {
+              "ask": "UNAVAILABLE",
+              "asr": "UNAVAILABLE",
+              "tts": "UNAVAILABLE"
+            },
+            "capabilityRevision": 0
           },
           "requestId": "mock-request-assignment-recovery"
         },
@@ -349,7 +361,7 @@
           "data": {
             "interactionEventId": 9100095,
             "revision": 5,
-            "status": "FALLBACK",
+            "status": "GENERATED",
             "outputText": "MOCK 示例回答"
           },
           "requestId": "mock-request-ask"
@@ -772,7 +784,13 @@
               "clientEventId": "mock-page-1",
               "interactionEventId": 9100094,
               "revision": 4
-            }
+            },
+            "capabilities": {
+              "ask": "UNAVAILABLE",
+              "asr": "UNAVAILABLE",
+              "tts": "UNAVAILABLE"
+            },
+            "capabilityRevision": 0
           }
         },
         "headers": {
@@ -885,7 +903,13 @@
               "clientEventId": "mock-page-1",
               "interactionEventId": 9100094,
               "revision": 4
-            }
+            },
+            "capabilities": {
+              "ask": "UNAVAILABLE",
+              "asr": "UNAVAILABLE",
+              "tts": "UNAVAILABLE"
+            },
+            "capabilityRevision": 0
           }
         },
         "headers": {
@@ -994,7 +1018,7 @@
             "result": {
               "interactionEventId": 9100095,
               "revision": 5,
-              "status": "FALLBACK",
+              "status": "GENERATED",
               "outputText": "MOCK 示例回答"
             }
           }
@@ -1245,9 +1269,713 @@
           }
         }
       }
+    },
+    {
+      "id": "agent-capabilities-ready",
+      "matrix": "A01",
+      "operation": "assignment",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/assignment",
+        "auth": "DEVICE_BEARER"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "requestId": "mock-request-agent-capabilities-ready",
+          "data": {
+            "deviceId": "MOCK[DEVICE_ID]",
+            "readingSessionId": 9100091,
+            "storybookId": 9100093,
+            "storyVersionId": 9100092,
+            "versionNumber": 1,
+            "mode": "PARENT_CHILD",
+            "status": "IN_PROGRESS",
+            "expiresAt": "2099-01-01T00:15:00Z",
+            "currentPage": 2,
+            "revision": 4,
+            "page": {
+              "text": "MOCK 示例正文",
+              "imageRef": null,
+              "defaultNextPageNumber": 3
+            },
+            "lastDeviceEvent": {
+              "clientEventId": "mock-page-1",
+              "interactionEventId": 9100094,
+              "revision": 4
+            },
+            "capabilities": {
+              "ask": "AVAILABLE",
+              "asr": "AVAILABLE",
+              "tts": "AVAILABLE"
+            },
+            "capabilityRevision": 1
+          }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "id": "agent-capabilities-read-only",
+      "matrix": "A03",
+      "operation": "assignment",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/assignment",
+        "auth": "DEVICE_BEARER"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "requestId": "mock-request-agent-capabilities-read-only",
+          "data": {
+            "deviceId": "MOCK[DEVICE_ID]",
+            "readingSessionId": 9100091,
+            "storybookId": 9100093,
+            "storyVersionId": 9100092,
+            "versionNumber": 1,
+            "mode": "PARENT_CHILD",
+            "status": "IN_PROGRESS",
+            "expiresAt": "2099-01-01T00:15:00Z",
+            "currentPage": 2,
+            "revision": 4,
+            "page": {
+              "text": "MOCK 示例正文",
+              "imageRef": null,
+              "defaultNextPageNumber": 3
+            },
+            "lastDeviceEvent": {
+              "clientEventId": "mock-page-1",
+              "interactionEventId": 9100094,
+              "revision": 4
+            },
+            "capabilities": {
+              "ask": "UNAVAILABLE",
+              "asr": "UNAVAILABLE",
+              "tts": "UNAVAILABLE"
+            },
+            "capabilityRevision": 2
+          }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "id": "agent-capabilities-regranted",
+      "matrix": "A05",
+      "operation": "assignment",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/assignment",
+        "auth": "DEVICE_BEARER"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "requestId": "mock-request-agent-capabilities-regranted",
+          "data": {
+            "deviceId": "MOCK[DEVICE_ID]",
+            "readingSessionId": 9100091,
+            "storybookId": 9100093,
+            "storyVersionId": 9100092,
+            "versionNumber": 1,
+            "mode": "PARENT_CHILD",
+            "status": "IN_PROGRESS",
+            "expiresAt": "2099-01-01T00:15:00Z",
+            "currentPage": 2,
+            "revision": 4,
+            "page": {
+              "text": "MOCK 示例正文",
+              "imageRef": null,
+              "defaultNextPageNumber": 3
+            },
+            "lastDeviceEvent": {
+              "clientEventId": "mock-page-1",
+              "interactionEventId": 9100094,
+              "revision": 4
+            },
+            "capabilities": {
+              "ask": "AVAILABLE",
+              "asr": "AVAILABLE",
+              "tts": "AVAILABLE"
+            },
+            "capabilityRevision": 3
+          }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "id": "agent-capabilities-voice-only",
+      "matrix": "A14",
+      "operation": "assignment",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/assignment",
+        "auth": "DEVICE_BEARER"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "requestId": "mock-request-agent-capabilities-voice-only",
+          "data": {
+            "deviceId": "MOCK[DEVICE_ID]",
+            "readingSessionId": 9100091,
+            "storybookId": 9100093,
+            "storyVersionId": 9100092,
+            "versionNumber": 1,
+            "mode": "PARENT_CHILD",
+            "status": "IN_PROGRESS",
+            "expiresAt": "2099-01-01T00:15:00Z",
+            "currentPage": 2,
+            "revision": 4,
+            "page": {
+              "text": "MOCK 示例正文",
+              "imageRef": null,
+              "defaultNextPageNumber": 3
+            },
+            "lastDeviceEvent": {
+              "clientEventId": "mock-page-1",
+              "interactionEventId": 9100094,
+              "revision": 4
+            },
+            "capabilities": {
+              "ask": "UNAVAILABLE",
+              "asr": "AVAILABLE",
+              "tts": "AVAILABLE"
+            },
+            "capabilityRevision": 4
+          }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "id": "ask-no-consent",
+      "matrix": "A01",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-ask-no-consent",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-deployment-ineligible",
+      "matrix": "A01",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-ask-deployment-ineligible",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-other-profile-consent",
+      "matrix": "A02",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-ask-other-profile-consent",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-review-required",
+      "matrix": "A03",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-ask-review-required",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-legacy-pinned",
+      "matrix": "A07",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-ask-legacy-pinned",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-no-book-evidence",
+      "matrix": "A08",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-ask-no-book-evidence",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-no-device-token",
+      "matrix": "A01",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_WITHOUT_TOKEN",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 401,
+        "json": {
+          "requestId": "mock-request-ask-no-device-token",
+          "error": {
+            "code": "AUTH_REQUIRED",
+            "message": "授权不可用",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-consent-authority-injection",
+      "matrix": "A02",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？",
+          "childProfileId": 29999,
+          "consent_generation": "MOCK[IGNORED]"
+        }
+      },
+      "response": {
+        "status": 422,
+        "json": {
+          "requestId": "mock-request-ask-consent-authority-injection",
+          "error": {
+            "code": "VALIDATION_ERROR",
+            "message": "请求参数不符合要求",
+            "retryable": false
+          }
+        }
+      },
+      "invalidRequest": true
+    },
+    {
+      "id": "ask-consent-db-unavailable",
+      "matrix": "A03",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 503,
+        "json": {
+          "requestId": "mock-request-ask-consent-db-unavailable",
+          "error": {
+            "code": "DEPENDENCY_UNAVAILABLE",
+            "message": "服务暂不可用",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-local-fallback",
+      "matrix": "A08",
+      "operation": "questions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/questions",
+        "auth": "DEVICE_BEARER",
+        "json": {
+          "pageNumber": 2,
+          "expectedRevision": 4,
+          "clientEventId": "mock-question-1",
+          "inputText": "故事里有谁？"
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "requestId": "mock-request-ask-local-fallback",
+          "data": {
+            "interactionEventId": 9100095,
+            "revision": 5,
+            "status": "FALLBACK",
+            "outputText": "MOCK 请和家长一起看本页。"
+          }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "id": "receipt-old-consent",
+      "matrix": "A05",
+      "operation": "receipt",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/paid-operations/ask",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-question-1"
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "requestId": "mock-request-receipt-old-consent",
+          "error": {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": "请求的资源不存在",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "receipt-old-pairing",
+      "matrix": "A06",
+      "operation": "receipt",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/paid-operations/ask",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-question-1"
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "requestId": "mock-request-receipt-old-pairing",
+          "error": {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": "请求的资源不存在",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "receipt-capability-withdrawn",
+      "matrix": "A10",
+      "operation": "receipt",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/paid-operations/ask",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-question-1"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-receipt-capability-withdrawn",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "asr-agent-only-consent",
+      "matrix": "A14",
+      "operation": "asr",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/voice/transcriptions",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-voice-1"
+        },
+        "multipart": {
+          "file": "MOCK[ADULT_WAV]",
+          "readingSessionId": "9100091",
+          "pageNumber": "2",
+          "revision": "5"
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-asr-agent-only-consent",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "asr-low-reliability",
+      "matrix": "A14",
+      "operation": "asr",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/voice/transcriptions",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-voice-1"
+        },
+        "multipart": {
+          "file": "MOCK[ADULT_WAV]",
+          "readingSessionId": "9100091",
+          "pageNumber": "2",
+          "revision": "5"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "requestId": "mock-request-asr-low-reliability",
+          "data": {
+            "text": "故事里有谁？",
+            "status": "RECOGNIZED",
+            "reliable": false
+          }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "id": "tts-agent-only-consent",
+      "matrix": "A14",
+      "operation": "tts",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/voice/syntheses",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-voice-2"
+        },
+        "json": {
+          "interactionEventId": 9100095
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "requestId": "mock-request-tts-agent-only-consent",
+          "error": {
+            "code": "CAPABILITY_UNAVAILABLE",
+            "message": "暂不可用，请家长在网页查看",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "tts-outside-source",
+      "matrix": "A15",
+      "operation": "tts",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/voice/syntheses",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-voice-2"
+        },
+        "json": {
+          "interactionEventId": 30001
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "requestId": "mock-request-tts-outside-source",
+          "error": {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": "请求的资源不存在",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "audio-old-consent",
+      "matrix": "A15",
+      "operation": "media",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/media/mock-audio-ref",
+        "auth": "DEVICE_BEARER"
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "requestId": "mock-request-audio-old-consent",
+          "error": {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": "请求的资源不存在",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "tts-web-read-reply",
+      "matrix": "A14",
+      "operation": "tts",
+      "invalidRequest": true,
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/me/voice/syntheses",
+        "auth": "DEVICE_BEARER",
+        "headers": {
+          "Idempotency-Key": "mock-voice-3"
+        },
+        "json": {
+          "interactionEventId": 9100095,
+          "readReply": true
+        }
+      },
+      "response": {
+        "status": 422,
+        "json": {
+          "error": {
+            "code": "VALIDATION_ERROR",
+            "message": "请求参数不符合要求",
+            "retryable": false
+          },
+          "requestId": "mock-request-tts-web-read-reply"
+        }
+      }
     }
   ],
-  "reviewBaseline": "b336503ed486bffa57f2ba124cdd4b6ddf474c88",
+  "reviewBaseline": "c088338f2dd956305c51059c4a77bc6538acd70b",
   "h08DtoBaseline": "0a3ec8404ba80bd41894874ee24b21941989fe2d",
   "draftLimits": {
     "pageTextBytes": 768,
@@ -1418,6 +2146,558 @@
       "repeat": 32767,
       "suffix": "",
       "accepted": false
+    }
+  ],
+  "capabilitySnapshotExamples": [
+    {
+      "current": "agent-capabilities-ready",
+      "incoming": "agent-capabilities-read-only",
+      "fresh": true,
+      "samePairing": true,
+      "accepted": true,
+      "clearPaidCache": true
+    },
+    {
+      "current": "agent-capabilities-ready",
+      "incoming": "agent-capabilities-regranted",
+      "fresh": true,
+      "samePairing": true,
+      "accepted": true,
+      "clearPaidCache": true
+    },
+    {
+      "current": "agent-capabilities-regranted",
+      "incoming": "agent-capabilities-read-only",
+      "fresh": true,
+      "samePairing": true,
+      "accepted": false,
+      "clearPaidCache": false
+    },
+    {
+      "current": "agent-capabilities-ready",
+      "incoming": "assignment",
+      "fresh": true,
+      "samePairing": true,
+      "accepted": false,
+      "clearPaidCache": false
+    },
+    {
+      "current": "agent-capabilities-read-only",
+      "incoming": "agent-capabilities-regranted",
+      "fresh": false,
+      "samePairing": true,
+      "accepted": false,
+      "clearPaidCache": false
+    },
+    {
+      "current": "agent-capabilities-read-only",
+      "incoming": "agent-capabilities-regranted",
+      "fresh": true,
+      "samePairing": false,
+      "accepted": false,
+      "clearPaidCache": false
+    }
+  ],
+  "agentHistoryExamples": [
+    {
+      "origin": "WEB_CONFIRMED_CHILD",
+      "sameSession": true,
+      "sameVersion": true,
+      "sameVisit": true,
+      "sameConsent": true,
+      "afterGrant": true,
+      "allowed": true
+    },
+    {
+      "origin": "DEVICE_SHORT_QUESTION",
+      "sameSession": true,
+      "sameVersion": true,
+      "sameVisit": true,
+      "sameConsent": true,
+      "afterGrant": true,
+      "allowed": false
+    },
+    {
+      "origin": "ASSISTANT",
+      "sameSession": true,
+      "sameVersion": true,
+      "sameVisit": true,
+      "sameConsent": true,
+      "afterGrant": true,
+      "allowed": false
+    },
+    {
+      "origin": "UNKNOWN",
+      "sameSession": true,
+      "sameVersion": true,
+      "sameVisit": true,
+      "sameConsent": true,
+      "afterGrant": true,
+      "allowed": false
+    },
+    {
+      "origin": "WEB_CONFIRMED_CHILD",
+      "sameSession": false,
+      "sameVersion": true,
+      "sameVisit": true,
+      "sameConsent": true,
+      "afterGrant": true,
+      "allowed": false
+    },
+    {
+      "origin": "WEB_CONFIRMED_CHILD",
+      "sameSession": true,
+      "sameVersion": false,
+      "sameVisit": true,
+      "sameConsent": true,
+      "afterGrant": true,
+      "allowed": false
+    },
+    {
+      "origin": "WEB_CONFIRMED_CHILD",
+      "sameSession": true,
+      "sameVersion": true,
+      "sameVisit": false,
+      "sameConsent": true,
+      "afterGrant": true,
+      "allowed": false
+    },
+    {
+      "origin": "WEB_CONFIRMED_CHILD",
+      "sameSession": true,
+      "sameVersion": true,
+      "sameVisit": true,
+      "sameConsent": false,
+      "afterGrant": true,
+      "allowed": false
+    },
+    {
+      "origin": "WEB_CONFIRMED_CHILD",
+      "sameSession": true,
+      "sameVersion": true,
+      "sameVisit": true,
+      "sameConsent": true,
+      "afterGrant": false,
+      "allowed": false
+    }
+  ],
+  "executionTraceExamples": [
+    {
+      "id": "valid-ask",
+      "matrix": "A01",
+      "operation": "ask",
+      "fault": "NONE",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SENT",
+        "SETTLED",
+        "COMMITTED",
+        "DELIVERED"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 1,
+      "businessEventWrites": 1,
+      "delivery": true,
+      "recovery": "SUCCEEDED"
+    },
+    {
+      "id": "no-consent",
+      "matrix": "A01",
+      "operation": "ask",
+      "fault": "MISSING_CONSENT",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "deployment-off",
+      "matrix": "A01",
+      "operation": "ask",
+      "fault": "NOT_ELIGIBLE",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "missing-generation",
+      "matrix": "A03",
+      "operation": "ask",
+      "fault": "MISSING_GENERATION",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "missing-grant-time",
+      "matrix": "A03",
+      "operation": "ask",
+      "fault": "MISSING_GRANT",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "future-grant-time",
+      "matrix": "A03",
+      "operation": "ask",
+      "fault": "FUTURE_GRANT",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "old-notice",
+      "matrix": "A03",
+      "operation": "ask",
+      "fault": "OLD_NOTICE",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "invalid-expiry",
+      "matrix": "A03",
+      "operation": "ask",
+      "fault": "INVALID_EXPIRY",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "expired-consent",
+      "matrix": "A03",
+      "operation": "ask",
+      "fault": "EXPIRED",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "consent-database-failure",
+      "matrix": "A03",
+      "operation": "ask",
+      "fault": "DEPENDENCY_FAILURE",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "wrong-child",
+      "matrix": "A02",
+      "operation": "ask",
+      "fault": "WRONG_PROFILE",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "regrant-before-event-commit",
+      "matrix": "A05",
+      "operation": "ask",
+      "fault": "NEW_CONSENT",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SENT",
+        "SETTLED"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 1,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "UNDELIVERABLE"
+    },
+    {
+      "id": "device-repair-before-delivery",
+      "matrix": "A06",
+      "operation": "ask",
+      "fault": "NEW_PAIRING",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SENT",
+        "SETTLED",
+        "COMMITTED"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 1,
+      "businessEventWrites": 1,
+      "delivery": false,
+      "recovery": "UNDELIVERABLE"
+    },
+    {
+      "id": "revisit-before-event-commit",
+      "matrix": "A07",
+      "operation": "ask",
+      "fault": "NEW_VISIT",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SENT",
+        "SETTLED"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 1,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "UNDELIVERABLE"
+    },
+    {
+      "id": "revoke-before-reservation",
+      "matrix": "A09",
+      "operation": "ask",
+      "fault": "REVOKED",
+      "steps": [
+        "CONTEXT",
+        "RESERVED"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "revoke-before-dispatch",
+      "matrix": "A09",
+      "operation": "ask",
+      "fault": "REVOKED",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SETTLED"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "crash-before-dispatch",
+      "matrix": "A12",
+      "operation": "ask",
+      "fault": "CRASH",
+      "steps": [
+        "CONTEXT",
+        "RESERVED"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "FAILED"
+    },
+    {
+      "id": "crash-after-authorized-dispatch",
+      "matrix": "A12",
+      "operation": "ask",
+      "fault": "CRASH",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED"
+      ],
+      "agentReservations": 1,
+      "supplierSends": null,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "UNKNOWN"
+    },
+    {
+      "id": "settlement-failure",
+      "matrix": "A12",
+      "operation": "ask",
+      "fault": "SETTLEMENT_FAILED",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SENT"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 1,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "UNKNOWN"
+    },
+    {
+      "id": "event-commit-unknown",
+      "matrix": "A12",
+      "operation": "ask",
+      "fault": "EVENT_COMMIT_UNKNOWN",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SENT",
+        "SETTLED"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 1,
+      "businessEventWrites": null,
+      "delivery": false,
+      "recovery": "UNKNOWN"
+    },
+    {
+      "id": "shared-budget-refusal",
+      "matrix": "A11",
+      "operation": "ask",
+      "fault": "SHARED_BUDGET",
+      "steps": [
+        "CONTEXT",
+        "RESERVED"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "old-key-after-utc-change",
+      "matrix": "A13",
+      "operation": "ask",
+      "fault": "RETENTION",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "AGENT_RESERVED",
+        "DISPATCHED",
+        "SENT"
+      ],
+      "agentReservations": 1,
+      "supplierSends": 1,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "UNKNOWN"
+    },
+    {
+      "id": "agent-consent-without-voice",
+      "matrix": "A14",
+      "operation": "asr",
+      "fault": "NO_VOICE_CONSENT",
+      "steps": [
+        "CONTEXT"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 0,
+      "businessEventWrites": 0,
+      "delivery": false,
+      "recovery": "DENIED"
+    },
+    {
+      "id": "voice-approval",
+      "matrix": "A14",
+      "operation": "asr",
+      "fault": "NONE",
+      "steps": [
+        "CONTEXT",
+        "RESERVED",
+        "DISPATCHED",
+        "SENT",
+        "SETTLED",
+        "DELIVERED"
+      ],
+      "agentReservations": 0,
+      "supplierSends": 1,
+      "businessEventWrites": 0,
+      "delivery": true,
+      "recovery": "SUCCEEDED"
+    }
+  ],
+  "webConsentRejectionExamples": [
+    {
+      "matrix": "A02",
+      "method": "GET",
+      "path": "/api/v1/child-profiles/9100099/yaya-consent",
+      "auth": "DEVICE_BEARER",
+      "status": 401,
+      "code": "AUTH_REQUIRED"
+    },
+    {
+      "matrix": "A02",
+      "method": "PUT",
+      "path": "/api/v1/child-profiles/9100099/yaya-consent",
+      "auth": "DEVICE_BEARER",
+      "status": 401,
+      "code": "AUTH_REQUIRED",
+      "json": {
+        "confirmed": true,
+        "noticeVersion": "yaya-parent-v2"
+      }
+    },
+    {
+      "matrix": "A02",
+      "method": "DELETE",
+      "path": "/api/v1/child-profiles/9100099/yaya-consent",
+      "auth": "DEVICE_BEARER",
+      "status": 401,
+      "code": "AUTH_REQUIRED"
     }
   ]
 }

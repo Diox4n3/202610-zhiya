@@ -1,8 +1,8 @@
 # H09 评审清单与 H10 交接
 
-> **DRAFT / 待团队评审 / 未实现** · 2026-11-27 · main `48844b2ee267bc539ed0580a358470beca13e449`
+> **DRAFT / 待团队评审 / 未实现** · 2026-11-30 · main `cd9640aa6b62d7ac46c4649059f62b6db2bcd854` · PR #100 起点 `c088338`
 >
-> DCL-025 / D-HW-03。H00 已合并。H09 第二轮修订继续等待人工评审，H10 为 `BLOCKED_BY_BACKEND`，等待批准版本及后端负责人接手。草案见 [接口](../../docs/design/hardware-api-contract-draft.md)、[安全](security.md)与[验收矩阵](../tests/contract/device-draft/acceptance.md)。
+> DCL-025 / D-HW-03。H00 已合并。H09 第三轮修订继续等待人工评审，H10 为 `BLOCKED_BY_BACKEND`，等待批准版本及后端负责人接手。草案见 [接口](../../docs/design/hardware-api-contract-draft.md)、[安全](security.md)与[验收矩阵](../tests/contract/device-draft/acceptance.md)。
 
 ## 需要团队逐项签字
 
@@ -20,14 +20,25 @@
 | H09-08 迁移与客户端兼容 | 独立设备 adapter 和增量表，Web 沿旧 Cookie/CSRF/角色。正式 API 路径、编号和版本由后端批注；先桌面家长入口并评估移动入口 | 扩展现有路由输入会增加角色分支误放行和旧客户端风险，页面及回退工作量另估 | v0.4、数据库、桌面/移动端 | 后端、数据库、前端、组长 | 待决；评审 PR H09-08 与批准版契约 |
 | H09-09 H08/H11–H13 输入和验收 | H08 提供可信 TLS、时间、取消及 #99 DTO 边界；H11 轮询、冲突和隐藏时限；H12 媒体；H13 崩溃与累计额度验收 | 维持独立 H06/H07 Demo；未获批语音只做本地演示 | HW-01～05、H08–H14 | 硬件负责人黄锦培、后端、组长、媒体/语音 | 待决；评审 PR H09-09 及各阶段验收链接 |
 | H09-10 设备保密与费用参数 | 审批 3 秒轮询、7 秒撤销发现目标、8 秒显示硬截止、768 B 正文与 256 B 媒体键；审批会话/家庭累计量、不同键和同来源限制 | 加长可见间隔可降低轮询开销，会延长不可达时的私有内容可见时间；临时结果随进程重启丢失 | H08/H11/H13、HW-02/05 | 后端、安全、硬件、语音/Agent | 待决；评审 PR H09-10 及测试协议 |
+| H09-11 Agent 同意/代次/降级 | 首发图文阅读独立。ASK 限固定 2.0、部署资格、对应档案当前许可与书证；最小能力位；隔离设备 ASK 历史，旧版保持固定 | 将阅读和 Agent 状态联动会中断图文；共享历史须另审批说话者和来源。Web 授权状态仅家长可读 | `profiles.manage_yaya_consent`、`check_consent`、`reading_context`、API-015–017、A01–A08 | 后端、Agent、安全、家长端 | 待人工批准，PR H09-11 |
+| H09-12 设备派发及 Agent 账本 | 原键/固定 call_id，优先同事务关联预留与发送权；共享 Web 费用，独立设备滥用额度；UNKNOWN 无重派 | 分事务需持久对账；不能证明不变量时保持关闭。保留期、回滚和供应商实际次数逐项验证 | `request_executions`、`reserve_or_reason`、`settle`、V01–V03、A09–A13 | 后端、数据库、Agent、组长 | 待人工批准，PR H09-12 |
+| H09-13 独立语音治理 | ASR/TTS 分批审批，仅当页短录音/合规来源。许可、供应商留存、音频上限和媒体回收分别验证 | 保持纯图文；任何扩大自然对话或永久缓存需另立授权与安全验收 | API-022–024、`voice_access`、H07/H08/H12/H13、A14–A16 | 语音、媒体、安全、家长端、硬件 | 待人工批准，PR H09-13 |
 
 ## H10 后端工作包
+
+| 包 | 可独立批准的投入、实现及验收 |
+| --- | --- |
+| H10-A 首发阅读（阻塞 H11/H12） | 后端在新设备路由/服务增加独立 principal 与配对签发/兑换/查询/撤销，复用 `auth.authorized_db` 的 Web 入口以及 `owned_session`/版本可见性/事件幂等共用谓词。候选增量授权表约束 guardian、原 Web 会话、阅读会话、档案/固定版、配对代次和到期；活跃槽、凭证摘要唯一，FK/删除泄漏按迁移评审。家长端新增会话内配对/撤销入口，H11 使用 assignment 的 revision 与最小能力位，H12 使用获准当前图和清理边界。设备启用 ASK/ASR/TTS 前必须通过 H10-B。验收用临时家庭、测试域和 H05/H08 对照，覆盖 P/I/S/L/C 及 A01–A04/A16。 |
+| H10-B 可选 Agent/语音（阻塞 H13） | 单独批准 scopes、同意/出站治理及签字后，复用 `guidance`、`YayaAgent.reading_context/turn`、`check_consent`、`reserve_or_reason/settle`、`voice_access`、`voice_media` 的已审业务谓词，补设备来源与复核。数据库评审增量持久收据唯一 `(配对代次,操作,原键)`、去重/配额窗口索引、原会话/事件引用和唯一非空 call_id（与 Agent 保留期解耦）；敏感转写不落库。前端沿现有授权面板展示家长明细，语音许可和隐私告知由负责人另审；设备只见能力状态/版本与最小错误。H13 输入为固定允许的录音/回执/媒体合同及凭证生命周期。使用临时数据库、可控时钟、故障注入和替身供应商计数，A01–A16/V01–V03 通过后才提交验收。 |
+
+两包均需向后兼容的增量迁移、备份恢复、失败重入和字段清理证据。回滚先关闭 H10-B 出站与新派发，停止或隔离在途请求，结算既有费用；必要时再关闭 H10-A 入口并吊销设备凭证。保留已经合法提交的事件、现有 Web 档案许可和增量状态/收据，按批准的保留政策清理。Agent 版本回退沿用主线桥接与部署开关，既有会话保持 pin。批准包 A 不表示批准包 B。详见 [主线部署与回滚](https://github.com/MumLauds/202610-zhiya/blob/cd9640aa6b62d7ac46c4649059f62b6db2bcd854/docs/production-readiness/deployment-and-rollback.md)。
+
 
 | 工作项 | 责任与交付 |
 | --- | --- |
 | 身份、授权和配对 | **现有业务后端负责人**实现经批准的设备路由、受限 principal 及授权服务；Web 入口沿用 `authorized_db` 的 GUARDIAN + CSRF，核验上游所有权与近期登录。用当前家长账号查询/撤销原代次，原签发 Web 会话仍控制设备凭证有效性。验证首响丢失、刷新、重登和无秘密回执。新增专用鉴权，不修改现有 Cookie/CSRF 语义。设备 token 比较摘要，每次读取有效代次、状态、scope 和上游会话。近期登录证据候选加实际交互式登录时间；旧 Cookie 的缺失时间要求重登，无需伪造。 |
 | SQLite 迁移与回滚 | **数据库负责人配合后端**评审授权/配对状态（家长/签发 Web 会话/儿童/会话/固定版本/可选 grant/代次/期限）、唯一摘要和事件设备归因、计费收据及脱敏安全审计。暂定拆为配对授权及设备回执两组表，阶段二评审持久付费收据及累计额度的事务结构。活跃/待领设备与会话槽用受事务约束的唯一键，先结算过期尾行再占槽；凭证摘要与一次性码查询摘要用独立用途，消费与发行同事务。说明 FK 清理、老库迁移幂等、并发、备份/可恢复性与部署前后核验。回退先关闭设备入口并使所有设备凭证失效，保留增量表供诊断，若需删列/表另评审并保全已提交业务事实。 |
-| 阅读和媒体安全 | **会话/媒体后端**复用 `owned_session`、`SESSION_ACCESS`、`readable_story_version` 中必要并经审计的业务谓词；新增窄投影，不能借用 GUARDIAN/CHILD principal 执行设备请求。以现有事务/修订/幂等设施保存事件，落授权代次归因。扩展媒体 source 及快照、版本和设备代次查验。发起后端实现时重查远程 main 与 Agent #97 的实际落地。 |
+| 阅读和媒体安全 | **会话/媒体后端**复用 `owned_session`、`SESSION_ACCESS`、`readable_story_version` 中必要并经审计的业务谓词；新增窄投影，不能借用 GUARDIAN/CHILD principal 执行设备请求。以现有事务/修订/幂等设施保存事件，落授权代次归因。扩展媒体 source 及快照、版本和设备代次查验。以已合并 Agent #97、#102、#116 等实际落地复核设备作用域与现有读写语义。 |
 | 语音和 Agent（选批） | **语音/Agent 后端**复用 `voice_access`、供应商网关与内容护栏，扩展专用身份及终态来源二次校验。ASK/ASR/TTS 提供持久收据、派发前扣额、崩溃 UNKNOWN、只读同键恢复与跨代次额度。注入崩溃分别验证发送权前后，验证不同键限流及过期缓存空结果。建立严格短题、低可信拦截、已保存 ASK TTS 来源，并和 Web 路径复测。缺少该项批准时保留二阶段关闭。 |
 | Web 家长入口 | **现有前端负责人**在本人共读会话增加核对设备、确认及显示一次性码、本人会话的配对状态查询、按原 ID 撤销和重登恢复。配对码只在本次页面内存显示，设备凭证仅在设备端。共读页通过现有 API-013 轮询并标记设备事件来源。桌面先交付内容由评审确认，移动端复用同一 Web 通路或给出过渡路径。验证并行浏览器、儿童模式、退出、跨家庭和 409/504。 |
 | 固件适配与联调 | **黄锦培**以 H08 TLS/可信时间和 H04 交互为基础，实现获准的设备 DTO/错误映射、RAM 凭证、单在途事件、按有效快照轮询、显示硬截止和素材回收，区分 Wi-Fi 与业务可达；按 #99 实测 DTO，首版在线禁用上一页和私有历史预览。后端、前端和安全评审人共同见证 [验收矩阵](../tests/contract/device-draft/acceptance.md)，组长记录批准和发布边界。 |
@@ -44,8 +55,32 @@
 
 ## 验证与评审摘要
 
-- **第二轮结构校验通过**　`python -B hardware/tests/contract/device-draft/validate_examples.py` 核对 45 个 HTTP 样例、11 个候选端点、33 个验收编号、7 个可见性样例及 13 个 DTO 边界样例。
-- **H05 Mock 回归通过**　`python -B -m unittest discover -s hardware/tests/mock`，43 项通过。本地回环和临时资料。
-- **文档检查通过**　检查 4 份 Markdown 草案标识、48 个相对链接、表格列数、代码围栏及 `git diff --check`。
+
+### 第三轮实际验证
+
+| 命令/环境 | 退出码与实际结果 |
+| --- | --- |
+| `python -B hardware/tests/contract/device-draft/validate_examples.py` · H09 工作树 | 0。68 个 HTTP 样例，11 个候选端点，49 个验收编号，7 个可见性、13 个 DTO、6 个能力、9 个历史、24 个执行轨迹、3 个 Web 授权拒绝夹具。仅校验合同结构与候选预期。另用临时命令构造了 5 个负向变体（泄露代次、旧快照、助手误归因、重复发送权、设备访问 Web 授权），校验器均拒绝。 |
+| `python -B -m unittest discover -s hardware/tests/mock -v` · H09 工作树 | 0。43 项通过，使用本机回环和合成资料。 |
+| 文档与 Git · H09 工作树 | 0。4 份 Markdown 草案标识、48 个相对链接、表格及围栏；JSON/端点/ID 检查和 `git diff --check`。保留第二轮 45 个 HTTP ID、33 个验收 ID 的顺序、可见性与 DTO 夹具。 |
+| 以下 Pytest · `cd9640a` 临时导出，Python 3.12.14 与主线固定依赖 | 首跑退出 1，491 项及 104 个子测试通过，两项因临时快照遗漏 `infra/` 缺文件而失败。补导出同一 SHA 的 `infra/` 后定点复测退出 0，两项通过。两次均有 Starlette TestClient 弃用警告。无真实供应商调用或生产数据。 |
+| 其他回归/验收 | 完整主线后端套件、前端回归、H08/H06/H07 实板、本轮设备鉴权/供应商和 H11～H13 正式联调未执行。基础设备能力及费用原子性须在 H10 隔离环境实现后验收，H13 另需真机。 |
+
+```powershell
+python -B -m pytest -q -p no:cacheprovider -c backend/pytest.ini `
+  backend/tests/test_yaya_agent2.py backend/tests/test_yaya_agent2_api.py backend/tests/test_yaya_budget.py `
+  backend/tests/test_auth_profiles.py backend/tests/test_child_mode.py backend/tests/test_reading_session.py `
+  backend/tests/test_reading_guidance.py backend/tests/test_voice_api.py backend/tests/test_voice_auth_integration.py `
+  backend/tests/test_controlled_media.py backend/tests/test_storybooks.py database/tests
+python -B -m pytest -q -p no:cacheprovider -c backend/pytest.ini `
+  backend/tests/test_yaya_agent2_api.py::test_yaya2_reads_private_stories_locally_with_only_profile_consent `
+  backend/tests/test_controlled_media.py::test_docker_image_packages_every_seed_cover
+```
+
+### 第二轮历史记录
+
+- **第二轮历史记录｜结构校验通过**　`python -B hardware/tests/contract/device-draft/validate_examples.py` 核对 45 个 HTTP 样例、11 个候选端点、33 个验收编号、7 个可见性样例及 13 个 DTO 边界样例。
+- **第二轮历史记录｜H05 Mock 回归通过**　`python -B -m unittest discover -s hardware/tests/mock`，43 项通过。本地回环和临时资料。
+- **第二轮历史记录｜文档检查通过**　检查 4 份 Markdown 草案标识、48 个相对链接、表格列数、代码围栏及 `git diff --check`。
 - **H10 验证待执行**　设备凭证和迁移尚无生产实现。新增的授权、跨家庭、数据库、并发、媒体及撤销用例等 H10 后端交付后在隔离环境运行。付费供应商、公网、实际设备、部署和样机安全配置本轮未验证。
-- **给后端队友的摘要**　请确认首版能否从现有家长会话派生单设备、单会话限权授权，先交付当前页/翻页/撤销；请重点核对设备 principal 与 Web 路由隔离、签发会话和 grant 的实时失效、媒体/事件来源、计费幂等和旧客户端兼容。表中审批记录齐备后进入 H10 实施。
+- **给后端队友的摘要**　请分别评审 H10-A 和 H10-B。A 先做家长授权的单设备、固定会话读图/翻页，验证撤销、进度同步和回滚。B 在独立签批后复用 Agent 2.0 档案同意、固定版本和账本；设备代次与出站许可双重复核，隔离历史，配对无权修复 REVIEW_REQUIRED，原键与账本对账避免重派。ASR/TTS 需要自己的出站治理及费用验收。H09-01～13 均待人工批准。
