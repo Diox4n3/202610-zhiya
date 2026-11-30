@@ -165,14 +165,17 @@ describe('mobile live mode', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: 'zhiya.account', storageArea: localStorage }))
     await flushPromises()
     expect(wrapper.find('select').exists()).toBe(false)
-    expect(wrapper.get('a[href="/#account/children"]').text()).toContain('创建')
+    expect(wrapper.get('a[href="/?entry=mobile#account/children"]').text()).toContain('创建')
     expect(wrapper.get('.library-phone-card').element.disabled).toBe(true)
   })
 
   it('shows the selected server profile and links to the working workshop in local live mode', async () => {
-    mountApp(async path => path.endsWith('/child-profiles')
-      ? json({ items: [child, { childProfileId: 25, nickname: '乐乐', ageBand: 'AGE_5_6', interests: ['音乐'] }] })
-      : json({ items: [story] }))
+    localStorage.setItem('zhiya.childAvatar.1.25', 'puppy')
+    mountApp(async path => {
+      if (path.endsWith('/auth/sessions/current')) return json({ role: 'GUARDIAN', accountId: 1 })
+      if (path.endsWith('/child-profiles')) return json({ items: [child, { childProfileId: 25, nickname: '乐乐', ageBand: 'AGE_5_6', interests: ['音乐'] }] })
+      return json({ items: [story] })
+    })
     await wrapper.get('.mode-mini').trigger('click')
     await flushPromises()
     expect(wrapper.find('input[type="number"]').exists()).toBe(false)
@@ -181,6 +184,11 @@ describe('mobile live mode', () => {
     await wrapper.get('select').setValue('25')
     expect(wrapper.get('.profile-card').text()).toContain('乐乐')
     expect(wrapper.get('.profile-card').text()).toContain('5–6 岁 · 音乐')
+    expect(wrapper.get('.profile-card .profile-avatar-preset').attributes('data-kind')).toBe('child')
+    expect(localStorage.getItem('zhiya.activeProfileId')).toBe('25')
+    expect(wrapper.findAll('.mobile-family-links a').map(link => link.attributes('href'))).toEqual(
+      ['overview', 'profile', 'children', 'shelf', 'growth', 'plan'].map(section => '/?entry=mobile#account/' + section),
+    )
     await wrapper.findAll('.bottom-nav button')[2].trigger('click')
     expect(wrapper.get('a[href="/#workshop"]').text()).toBe('前往创作工坊')
     expect(wrapper.find('input').exists()).toBe(false)

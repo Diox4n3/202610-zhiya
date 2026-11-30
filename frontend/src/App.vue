@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted } from 'vue'
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppHeader from './components/AppHeader.vue'
 import AuthPage from './pages/AuthPage.vue'
 import HomePage from './pages/HomePage.vue'
@@ -10,6 +10,7 @@ import AccountPage from './pages/AccountPage.vue'
 import ChildModePage from './pages/ChildModePage.vue'
 import { activeProfile, totals, zhiya, zhiyaActions } from './stores/useZhiya'
 import { mapApiBook } from './data/preview'
+import { childAvatarKey, childAvatarPrefix, guardianAvatarKey, readProfileAvatar, storeProfileAvatar } from './data/profileAvatar'
 
 const loadingPage = { render: () => h('p', { role: 'status' }, '正在载入页面…') }
 const unavailablePage = { render: () => h('p', { role: 'alert' }, '页面加载失败，请刷新重试。') }
@@ -17,6 +18,45 @@ const AdminPage = defineAsyncComponent({ loader: () => import('./pages/AdminPage
 const WorkshopPage = defineAsyncComponent({ loader: () => import('./pages/WorkshopPage.vue'), loadingComponent: loadingPage, errorComponent: unavailablePage })
 const state = zhiya
 const publicSite = import.meta.env.MODE === 'public'
+const mobileAccountEntry = new URLSearchParams(window.location.search).get('entry') === 'mobile'
+const avatarGuardianId = computed(() => state.auth.authenticated && state.auth.role === 'GUARDIAN' ? state.auth.accountId : null)
+const avatarKey = computed(() => guardianAvatarKey(avatarGuardianId.value))
+const guardianAvatar = ref('')
+const childAvatars = ref({})
+watch(avatarKey, key => { guardianAvatar.value = readProfileAvatar(key) }, { immediate: true })
+watch([avatarGuardianId, () => state.profiles], readChildAvatars, { immediate: true })
+
+function readChildAvatars() {
+  const id = avatarGuardianId.value
+  childAvatars.value = id ? Object.fromEntries(state.profiles.map(({ childProfileId }) =>
+    [childProfileId, readProfileAvatar(childAvatarKey(id, childProfileId))])) : {}
+}
+
+function saveGuardianAvatar(avatar) {
+  if (state.auth.status !== 'authenticated' || !storeProfileAvatar(avatarKey.value, avatar)) return false
+  guardianAvatar.value = avatar
+  return true
+}
+
+function saveChildAvatar(profileId, avatar) {
+  if (state.auth.status !== 'authenticated' || !state.profiles.some(profile => profile.childProfileId === profileId)) return false
+  if (!storeProfileAvatar(childAvatarKey(avatarGuardianId.value, profileId), avatar)) return false
+  childAvatars.value[profileId] = avatar
+  return true
+}
+
+function clearChildAvatar(guardianId, profileId) {
+  storeProfileAvatar(childAvatarKey(guardianId, profileId), '')
+  if (avatarGuardianId.value === guardianId) delete childAvatars.value[profileId]
+}
+
+function syncProfileAvatars(event) {
+  if (event.storageArea !== localStorage) return
+  if (event.key === null || event.key === avatarKey.value) {
+    guardianAvatar.value = readProfileAvatar(avatarKey.value)
+  }
+  if (event.key === null || event.key?.startsWith(`${childAvatarPrefix}${avatarGuardianId.value}.`)) readChildAvatars()
+}
 const selectedBook = computed(() =>
   state.books.find((book) => book.id === state.selectedBookId) || state.books[0] || null,
 )
@@ -26,7 +66,24 @@ const detailBook = computed(() =>
 
 async function handleProfileSave({ id, payload }) {
   if (id) return zhiyaActions.editProfile(id, payload)
-  return zhiyaActions.addProfile(payload)
+  const guardianId = avatarGuardianId.value
+  const profile = await zhiyaActions.addProfile(payload)
+  if (profile) clearChildAvatar(guardianId, profile.childProfileId)
+  return profile
+}
+
+async function handleProfileDelete(profileId) {
+  const guardianId = avatarGuardianId.value
+  const result = await zhiyaActions.removeProfile(profileId)
+  if (result === true) clearChildAvatar(guardianId, profileId)
+  return result
+}
+
+async function handleDeletionCheck(type, id) {
+  const guardianId = avatarGuardianId.value
+  const result = await zhiyaActions.checkDeletion(type, id)
+  if (type === 'profile' && result === 'absent') clearChildAvatar(guardianId, id)
+  return result
 }
 
 async function startBook(book, options) {
@@ -49,6 +106,7 @@ onMounted(() => {
   window.addEventListener('hashchange', onHashChange)
   window.addEventListener('focus', zhiyaActions.refreshIdentity)
   window.addEventListener('storage', zhiyaActions.syncStoredIdentity)
+  window.addEventListener('storage', syncProfileAvatars)
   zhiyaActions.bootstrap()
 })
 
@@ -56,6 +114,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('hashchange', onHashChange)
   window.removeEventListener('focus', zhiyaActions.refreshIdentity)
   window.removeEventListener('storage', zhiyaActions.syncStoredIdentity)
+  window.removeEventListener('storage', syncProfileAvatars)
 })
 </script>
 
@@ -77,6 +136,7 @@ onBeforeUnmount(() => {
       v-if="!publicSite || state.auth.authenticated"
       :route="state.route"
       :auth="state.auth"
+      :guardian-avatar="guardianAvatar"
       @navigate="zhiyaActions.navigate"
     />
 
@@ -181,6 +241,10 @@ onBeforeUnmount(() => {
       v-else-if="state.route.name === 'account'"
       :section="state.route.section"
       :auth="state.auth"
+      :guardian-avatar="guardianAvatar"
+      :save-guardian-avatar-action="avatarKey ? saveGuardianAvatar : undefined"
+      :child-avatars="childAvatars"
+      :save-child-avatar-action="avatarKey ? saveChildAvatar : undefined"
       :profiles="state.profiles"
       :profiles-error="state.profilesError"
       :profiles-loading="state.profilesLoading"
@@ -190,21 +254,30 @@ onBeforeUnmount(() => {
       :sessions-error="state.sessionsError"
       :books="state.books"
       :totals="totals"
+      :books-loading="state.booksLoading"
+      :books-error="state.booksSource === 'api' || !state.booksLoading ? state.booksError : ''"
+      :more-books="Boolean(state.nextBooksPage)"
+      :recommendations="state.recommendations"
+      :recommendations-loading="state.recommendationsLoading"
+      :recommendations-error="state.recommendationsError"
+      :mobile-entry="mobileAccountEntry"
       :totals-loaded="state.sessionsLoaded"
       :loading="state.sessionsLoading"
       @navigate="zhiyaActions.navigate"
       @select-profile="zhiyaActions.selectProfile"
       @detail="zhiyaActions.openDetail"
       :save-profile-action="handleProfileSave"
-      :delete-profile-action="zhiyaActions.removeProfile"
+      :delete-profile-action="handleProfileDelete"
       :delete-session-action="zhiyaActions.removeReadingSession"
-      :check-deletion-action="zhiyaActions.checkDeletion"
+      :check-deletion-action="handleDeletionCheck"
       :pending-deletion-checks="state.pendingDeletionChecks"
       :reload-account-data-action="zhiyaActions.reloadProfiles"
       @reload-sessions="zhiyaActions.loadSessions()"
       @more-sessions="zhiyaActions.loadSessions({ append: true })"
+      @reload-books="zhiyaActions.loadBooks()"
+      @more-books="zhiyaActions.loadMoreBooks()"
+      @reload-recommendations="zhiyaActions.loadRecommendations()"
       @sign-out="zhiyaActions.signOut"
-      @start="startBook"
     />
     <AdminPage
       v-else-if="state.route.name === 'admin'"

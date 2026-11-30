@@ -1,9 +1,11 @@
 <script setup>
 import { computed } from 'vue'
+import ProfileAvatar from './ProfileAvatar.vue'
 
 const props = defineProps({
   route: { type: Object, required: true },
   auth: { type: Object, required: true },
+  guardianAvatar: { type: String, default: '' },
 })
 
 const emit = defineEmits(['navigate'])
@@ -27,8 +29,7 @@ function current(path) {
   if (path.startsWith('admin')) return props.route.name === 'admin'
   if (path === 'library') return ['library', 'detail', 'reader'].includes(props.route.name)
   if (path === 'workshop') return props.route.name === 'workshop'
-  if (path === 'account/growth') return props.route.name === 'account' && props.route.section === 'growth'
-  return props.route.name === 'account' && props.route.section !== 'growth'
+  return path === 'account/overview' && props.route.name === 'account'
 }
 </script>
 
@@ -55,8 +56,13 @@ function current(path) {
       </nav>
       <div class="header-spacer" />
       <button class="avatar-button" type="button" aria-label="打开账号" @click="emit('navigate', auth.authenticated ? (auth.role === 'ADMIN' ? 'admin/storybooks' : 'account/overview') : 'auth')">
-        {{ auth.nickname?.slice(0, 1) || '知' }}
+        <ProfileAvatar :avatar="guardianAvatar" :nickname="auth.nickname" />
       </button>
     </div>
   </header>
 </template>
+
+<style scoped>
+.avatar-button { padding: 0; }
+.avatar-button > .profile-avatar-art { width: 100%; height: 100%; }
+</style>
