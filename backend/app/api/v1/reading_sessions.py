@@ -27,6 +27,7 @@ from app.api.v1.auth import (
 )
 from app.api.v1.storybooks import VISIBLE, owned_generation_version, page_object, readable_story_version
 from app.services.cleanup import delete_session_rows, purge_voice_media
+from app.services.reading_page_rules import default_successor
 from app.services.reading_reports import (
     answer_based_report,
     fact_summary,
@@ -767,6 +768,10 @@ def fail_execution(db, request: Request, owner: int, scope_type: str, scope_id: 
 
 def replay_session_event(db, request: Request, session_id: int, client_event_id: str, digest: str,
                          principal: Principal | None = None, *, page_version_id: int | None = None):
+    # Internal device keys never become Web replay keys. Reject before any Web write/reservation.
+    if db.execute("""SELECT 1 FROM interaction_events e JOIN device_event_origins o ON o.interaction_event_id=e.id
+        WHERE e.session_id=? AND e.request_key=?""", (session_id,client_event_id)).fetchone():
+        return error(request,409,"IDEMPOTENCY_CONFLICT","请求标识已用于其他操作")
     return replay_execution(db, request, "SESSION_EVENT", session_id, client_event_id, digest, principal,
                             page_version_id=page_version_id)
 
@@ -834,9 +839,8 @@ def save_reading_event(request: Request, session_id: int, payload: ReadingEvent,
                 if valid:
                     visited.append(payload.pageNumber)
             elif payload.eventType == "PAGE_CHANGED":
-                page = db.execute("SELECT default_next_page_number FROM story_pages WHERE version_id = ? AND page_no = ?",
-                                  (row["version_id"], row["current_page_no"])).fetchone()
-                valid = row["status"] == "IN_PROGRESS" and page and page[0] == payload.pageNumber
+                successor = default_successor(db, row["version_id"], row["current_page_no"])
+                valid = row["status"] == "IN_PROGRESS" and successor == payload.pageNumber
                 next_page_no = payload.pageNumber
                 if valid:
                     visited.append(payload.pageNumber)

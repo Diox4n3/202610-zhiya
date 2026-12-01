@@ -1,6 +1,6 @@
 """A2 HTTP adapter, deliberately not registered in app.main until integration gate.
 
-Only the four pairing routes. No device read/write/media or AI routes here.
+Seven A routes for isolated integration only. No AI routes.
 """
 import json
 import re
@@ -14,7 +14,9 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.auth import _identify
 from app.db.connection import connect
-from app.services.device_auth import DeviceAuthError, DeviceConfig
+from app.services.device_auth import DeviceAuthError, DeviceConfig, authenticate_device
+from app.services.device_events import save_device_page_event
+from app.services.device_media import assignment_with_media, read_device_image, fresh_visit
 from app.services.device_pairing import issue_pairing, claim_pairing, pairing_status, cancel_pairing
 
 router = APIRouter(prefix='/api/v1/devices')
@@ -26,7 +28,7 @@ MESSAGES = {
     'IDEMPOTENCY_CONFLICT':'请求标识已用于其他操作','SESSION_CONFLICT':'会话状态已变化',
     'VALIDATION_ERROR':'请求参数不符合要求','DEVICE_CONTENT_UNSUPPORTED':'当前内容不适合设备显示',
     'REQUEST_TOO_LARGE':'请求体超过限制','RATE_LIMITED':'请求过于频繁，请稍后再试',
-    'DEPENDENCY_UNAVAILABLE':'服务暂不可用',
+    'DEPENDENCY_UNAVAILABLE':'服务暂不可用','REQUEST_OUTCOME_UNKNOWN':'请求结果未知，请先读取会话',
 }
 
 
@@ -173,3 +175,80 @@ async def claim(request:Request):
 @router.delete('/pairing-sessions/{pairing_id}',status_code=204)
 async def cancel(request:Request,pairing_id:str):
     return await dispatch(request,'cancel',pairing_id)
+
+
+def device_headers(request):
+    return request.headers.getlist("authorization"),request.headers.getlist("cookie")
+
+
+class CheckedImageResponse(Response):
+    """Recheck in a fresh snapshot just before ASGI response-start; no lock during network I/O."""
+    def __init__(self,request,content,visit,config,authorization,cookies):
+        super().__init__(content,media_type="image/jpeg",headers={**NO_STORE,"X-Content-Type-Options":"nosniff"})
+        self.request,self.visit,self.config=request,visit,config
+        self.authorization,self.cookies=authorization,cookies
+
+    async def __call__(self,scope,receive,send):
+        try:
+            current=await run_in_threadpool(fresh_visit,self.config,self.authorization,self.cookies,"media:image")
+            if current!=self.visit:
+                raise DeviceAuthError(404,"RESOURCE_NOT_FOUND")
+        except DeviceAuthError as exc:
+            return await failure(self.request,exc)(scope,receive,send)
+        except sqlite3.Error:
+            return await failure(self.request,DeviceAuthError(503,"DEPENDENCY_UNAVAILABLE"))(scope,receive,send)
+        await super().__call__(scope,receive,send)
+
+
+def reading_execute(request,operation,body):
+    config=DeviceConfig.from_env()
+    authorization,cookies=device_headers(request)
+    try:
+        if operation=="assignment":
+            return success(request,assignment_with_media(config,authorization=authorization,cookies=cookies),200)
+        if operation=="media":
+            image,visit=read_device_image(config,authorization=authorization,cookies=cookies,key=body)
+            return CheckedImageResponse(request,image,visit,config,authorization,cookies)
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                status,data=save_device_page_event(db,config,authorization=authorization,cookies=cookies,
+                    body=body,now_ms=int(time.time()*1000),request_id=request.state.request_id)
+            except DeviceAuthError as exc:
+                # Stable expected failure receipts commit; unexpected failures roll back.
+                return failure(request,exc)
+        # Successful event/replay may be retained even if revoked before delivery.
+        with closing(connect()) as db,db:
+            db.execute("BEGIN")
+            authenticate_device(db,config,authorization=authorization,cookies=cookies,
+                required_scope="reading:page-change",now_ms=int(time.time()*1000))
+        return success(request,data,status)
+    except DeviceAuthError as exc:
+        return failure(request,exc)
+    except sqlite3.Error:
+        return failure(request,DeviceAuthError(504,"REQUEST_OUTCOME_UNKNOWN") if operation=="event" else DeviceAuthError(503,"DEPENDENCY_UNAVAILABLE"))
+
+
+async def reading_dispatch(request,operation,key=None):
+    try:
+        if request.query_params.multi_items():
+            raise DeviceAuthError(422,"VALIDATION_ERROR")
+        body=await read_body(request,operation=="event")
+        return await run_in_threadpool(reading_execute,request,operation,key if operation=="media" else body)
+    except DeviceAuthError as exc:
+        return failure(request,exc)
+
+
+@router.get("/me/assignment")
+async def assignment(request:Request):
+    return await reading_dispatch(request,"assignment")
+
+
+@router.post("/me/events",status_code=201)
+async def events(request:Request):
+    return await reading_dispatch(request,"event")
+
+
+@router.get("/me/media/{resource_key}")
+async def media(request:Request,resource_key:str):
+    return await reading_dispatch(request,"media",resource_key)
