@@ -57,7 +57,7 @@ def test_voice_routes_fail_closed_without_business_authentication():
     assert set(client.get("/openapi.json").json()["paths"]) == {
         "/api/v1/health", "/api/v1/voice/transcriptions", "/api/v1/voice/syntheses", "/api/v1/media/{resource_key}",
         "/api/v1/auth/registrations", "/api/v1/auth/sessions", "/api/v1/auth/sessions/current",
-        "/api/v1/auth/parent-unlocks",
+        "/api/v1/auth/parent-unlocks", "/api/v1/auth/account-deletion",
         "/api/v1/child-profiles", "/api/v1/child-profiles/{profile_id}",
         "/api/v1/child-profiles/{profile_id}/yaya-consent",
         "/api/v1/admin/story-versions", "/api/v1/storybooks", "/api/v1/story-versions/{version_id}",
@@ -66,6 +66,7 @@ def test_voice_routes_fail_closed_without_business_authentication():
         "/api/v1/admin/overview", "/api/v1/admin/users", "/api/v1/admin/child-profiles",
         "/api/v1/admin/consents", "/api/v1/admin/consents/{profile_id}",
         "/api/v1/admin/agents", "/api/v1/admin/agents/usage", "/api/v1/admin/system/health", "/api/v1/admin/audit-events",
+        "/api/v1/admin/diagnostics", "/api/v1/admin/operations/metrics", "/api/v1/admin/system/receipts",
         "/api/v1/story-versions/{version_id}/approvals", "/api/v1/recommendations",
         "/api/v1/story-generations", "/api/v1/story-generations/{version_id}",
         "/api/v1/story-generation-jobs", "/api/v1/story-generation-jobs/{job_id}",
