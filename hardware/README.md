@@ -20,7 +20,9 @@
 
 ## 目录与构建
 
-H06 离线绘本模式通过 `-D ZHIYA_H06=ON` 开启。默认构建保留 H02 检查界面。参见 [H06 设计](docs/h06-reader-design.md) 与 [构建和实板验收](docs/h06-bringup.md)。
+默认构建启动 H02。H06 单本、H06 三本及 H07 使用 `-D ZHIYA_MODE=...` 选择。旧 H06 与 H07 参数可继续使用。
+
+[H06 构建与实板验收](docs/h06-bringup.md) · [H07 音频设计](docs/audio-design.md) · [构建与实板验收](docs/audio-bringup.md)
 
 | 路径 | 用途 |
 | --- | --- |
@@ -29,7 +31,7 @@ H06 离线绘本模式通过 `-D ZHIYA_H06=ON` 开启。默认构建保留 H02 �
 | `firmware/sdkconfig.defaults` | N16R8、USB Serial/JTAG 和自定义分区的构建基线 |
 | `firmware/partitions.csv` | NVS、PHY 数据和 4 MiB 工厂应用分区 |
 | `firmware/components/board_4_3c/` | 4.3C RGB LCD、IO 扩展器、GT911 和 LVGL 板级接口 |
-| `firmware/dependencies.lock` | ESP-IDF Component Manager 解析的 LVGL 9.2.0 及校验摘要 |
+| `firmware/dependencies.lock`、`firmware/dependencies.lock.audio` | LVGL 9.2.0 与音频模式使用的 esp_codec_dev 1.6.2 |
 | `docs/bringup.md` | Windows 11 安装、构建、烧录、串口验收与排查 |
 | `docs/board-pin-map.md` | 引脚、时序、驱动来源、内存预算及实板状态 |
 | `assets/generated/` | H03 封面：20 本 × THUMBNAIL/DETAIL，共 40 张 JPEG 与封面 manifest |
@@ -53,7 +55,7 @@ ESP-IDF 分区表位于 `0x8000`。NVS 从 `0x9000` 开始，占 24 KiB，供后
 
 ## 任务状态与项目边界
 
-H06/H07 核心实板验收与 H08 已完成的 HTTP、入网及栈修复结果见 [阶段性实板验收报告](docs/hardware-board-acceptance.md)。
+H06/H07 核心实板验收与 H08 已完成的 HTTP、入网及栈修复结果见 [阶段性实板验收报告](docs/hardware-board-acceptance.md)。H07 合并候选 `52e18b4` 的 H02、H06_SINGLE 和 H07 三种模式已于 2026-12-01 定向实板验收 **PASS**；H06_THREE 与专项统计未复测。
 
 - H00 已提交[硬件设计变更申请](docs/h00-hardware-change-request.md)和[接口决策登记](docs/h00-interface-decisions.md)供团队评审，涵盖选型风险、验收条件和后端依赖。
 
