@@ -3,7 +3,11 @@ import base64
 import os
 import sqlite3
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
 from unittest.mock import patch
 
 from app.db.device_migration import migrate_devices
@@ -118,14 +122,98 @@ class DeviceA1Tests(unittest.TestCase):
             self.db.execute('BEGIN IMMEDIATE'); disable_device_gate(self.db,NOW)
         self.assertEqual(self.db.execute('SELECT auth_epoch FROM device_auth_state').fetchone(),(1,))
 
+    def test_closed_gate_reconciles_stray_live_rows_even_with_usable_config(self):
+        self.activate_fixture()
+        with self.db:
+            self.db.execute("UPDATE device_auth_state SET enabled=0 WHERE id=1")
+        self.deny()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            reconcile_device_gate(self.db, CONFIG, NOW)
+        self.assertEqual(self.db.execute("SELECT status,token_digest FROM device_pairings").fetchone(),
+                         ("REVOKED", None))
+        self.assertEqual(self.db.execute("SELECT enabled,auth_epoch FROM device_auth_state").fetchone(), (0, 1))
+        with self.db:
+            self.db.execute("UPDATE device_auth_state SET enabled=1 WHERE id=1")
+        self.deny()
+
+    def test_auth_rejects_changed_family_and_epoch(self):
+        self.activate_fixture()
+        with self.db:
+            self.db.execute("INSERT INTO accounts(id,account,password_hash,role,created_at) "
+                            "VALUES (3,'other-guardian','fixture','GUARDIAN',1)")
+            self.db.execute("UPDATE auth_sessions SET account_id=3 WHERE id=1")
+        self.deny()
+        with self.db:
+            self.db.execute("UPDATE auth_sessions SET account_id=1 WHERE id=1")
+            self.db.execute("UPDATE device_auth_state SET auth_epoch=1 WHERE id=1")
+        self.deny()
+
+    def test_slots_serialize_across_two_connections(self):
+        for slot in ("session", "installation"):
+            with self.subTest(slot=slot), TemporaryDirectory() as folder:
+                path = Path(folder) / "competition.sqlite3"
+                with closing(sqlite3.connect(path)) as target:
+                    self.db.backup(target)
+                    with target:
+                        target.execute("INSERT INTO reading_sessions "
+                                       "(id,profile_id,version_id,current_page_no,mode,status,revision,created_at,started_at) "
+                                       "VALUES (2,1,1,1,'PARENT_CHILD','IN_PROGRESS',0,1,1)")
+                barrier = Barrier(2, timeout=10)
+
+                def insert(index):
+                    with closing(sqlite3.connect(path, timeout=5)) as connection:
+                        connection.execute("PRAGMA foreign_keys=ON")
+                        barrier.wait()
+                        try:
+                            with connection:
+                                connection.execute("BEGIN IMMEDIATE")
+                                connection.execute(
+                                    """INSERT INTO device_pairings
+                                       (pairing_id,generation,guardian_id,issued_by_session_id,profile_id,session_id,
+                                        version_id,device_id,commitment,code_digest,status,auth_epoch,created_at,code_expires_at)
+                                       VALUES (?,?,1,1,1,?,1,?,?,?,'PENDING',0,?,?)""",
+                                    (f"pairing-fixture-{index}", f"generation-fixture-{index}",
+                                     1 if slot == "session" else index, f"installation-{index if slot == 'session' else 1:03}",
+                                     TOKEN, device_code_digest(CONFIG, f"{index:08}"), NOW, NOW + 120_000),
+                                )
+                        except sqlite3.IntegrityError as error:
+                            return str(error)
+                    return "committed"
+
+                with ThreadPoolExecutor(max_workers=2) as workers:
+                    results = list(workers.map(insert, (1, 2)))
+                column = "session_id" if slot == "session" else "device_id"
+                self.assertCountEqual(results, ["committed", f"UNIQUE constraint failed: device_pairings.{column}"])
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM device_pairings").fetchone(), (1,))
+
     def test_restore_rejects_old_keys_and_never_enables(self):
         self.activate_fixture()
-        with self.assertRaises(DeviceAuthError), self.db:
-            self.db.execute('BEGIN IMMEDIATE'); reset_after_restore(self.db,CONFIG,NOW)
-        with self.db:
-            self.db.execute('BEGIN IMMEDIATE'); reset_after_restore(self.db,ROTATED,NOW)
-        self.deny(); self.deny(config=ROTATED)
-        self.assertEqual(self.db.execute('SELECT enabled,auth_epoch,key_version FROM device_auth_state').fetchone(),(0,1,ROTATED.key_version))
+        with closing(sqlite3.connect(":memory:")) as restored:
+            self.db.backup(restored)
+            restored.execute("PRAGMA foreign_keys=ON")
+            with self.assertRaises(DeviceAuthError), restored:
+                restored.execute("BEGIN IMMEDIATE")
+                reset_after_restore(restored, CONFIG, NOW)
+            with restored:
+                restored.execute("BEGIN IMMEDIATE")
+                reset_after_restore(restored, ROTATED, NOW)
+            with restored:
+                restored.execute("BEGIN")
+                for config in (CONFIG, ROTATED):
+                    with self.assertRaises(DeviceAuthError) as failure:
+                        authenticate_device(restored, config, authorization=[f"Bearer {TOKEN}"], cookies=[],
+                                            required_scope="assignment:read", now_ms=NOW)
+                    self.assertEqual(failure.exception.status, 401)
+            self.assertEqual(restored.execute(
+                "SELECT enabled,auth_epoch,key_version FROM device_auth_state").fetchone(),
+                (0, 1, ROTATED.key_version))
+            self.assertEqual(restored.execute(
+                "SELECT status,terminal_reason FROM device_pairings").fetchone(), ("REVOKED", "RESTORED"))
+            self.assertEqual(restored.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self.auth().session_id, 1)
 
     def test_expiry_releases_slot_and_delete_cascades(self):
         self.activate_fixture()

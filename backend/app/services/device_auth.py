@@ -100,9 +100,9 @@ def reconcile_device_gate(db, config: DeviceConfig, now_ms: int):
     state = read_state(db)
     if state is None:
         raise sqlite3.OperationalError('device state missing')
-    if not config.usable:
+    if not config.usable or not state[0]:
         disable_device_gate(db, now_ms)
-    elif state[0] and state[2] != config.key_version:
+    elif state[2] != config.key_version:
         disable_device_gate(db, now_ms, reason='KEY_ROTATED')
 
 
