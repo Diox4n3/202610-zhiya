@@ -1,3 +1,4 @@
+import { mergeReadingReceipt } from '../../src/data/readingQuestions.js'
 import { ApiError } from '../api/client.js'
 import { createClientEventId } from './ids.js'
 
@@ -88,8 +89,9 @@ export class ReadingSessionMachine {
     this._emit()
     try {
       const result = await this.api.get(sessionId, { signal })
-      // A newer revision may belong to another device. Only the original ANSWER key proves receipt.
-      if (!this.unconfirmed?.operation.answer && result.data.session.revision !== this.unconfirmed?.revision) {
+      // A newer revision may belong to another device. Confirm the parent’s turn using its original key.
+      if (!this.unconfirmed?.operation.answer && !this.unconfirmed?.operation.question
+          && result.data.session.revision !== this.unconfirmed?.revision) {
         this.unconfirmed = null
       }
       this.syncRequired = Boolean(this.unconfirmed)
@@ -134,10 +136,21 @@ export class ReadingSessionMachine {
 
   async changePage(pageNumber, { signal, clientEventId = this.keyFactory('page') } = {}) {
     if (!this.session) throw new Error('尚无阅读会话')
+    const before = this.session
     return this._runMutation({
       canSupersedeInitial: true,
       clientEventId,
       signal,
+      retryAfterInitial: (question, recovered) => {
+        const latest = recovered.events.at(-1)
+        if (!question?.interactionEventId || latest?.interactionEventId !== question.interactionEventId
+          || latest.eventType !== 'QUESTION' || latest.pageNumber !== before.currentPage
+          || recovered.session.currentPage !== before.currentPage || recovered.session.status !== 'IN_PROGRESS'
+          || recovered.session.readingSessionId !== before.readingSessionId
+          || recovered.session.revision !== before.revision + 1 || question.revision !== recovered.session.revision) return false
+        clientEventId = this.keyFactory('page')
+        return true
+      },
       request: () => this.api.addEvent(this.session.readingSessionId, {
         eventType: 'PAGE_CHANGED',
         pageNumber,
@@ -159,7 +172,7 @@ export class ReadingSessionMachine {
 
   async chooseBranch(branchId, { signal, clientEventId = this.keyFactory('branch') } = {}) {
     if (this.session?.status !== 'IN_PROGRESS') throw new Error('请先开始阅读')
-    const { readingSessionId, revision } = this.session
+    const { readingSessionId, revision, currentPage } = this.session
     const payload = { branchId, expectedRevision: revision, clientEventId }
     return this._runMutation({
       canSupersedeInitial: true,
@@ -172,7 +185,7 @@ export class ReadingSessionMachine {
           visitedPageNumbers: data.visitedPageNumbers,
           revision: data.revision,
         }
-        this._addGuardianVisit('BRANCH_CHOSEN', data.currentPage, data)
+        this._addGuardianVisit('BRANCH_CHOSEN', currentPage, data)
         this.answerOptions = null
       },
     })
@@ -213,15 +226,10 @@ export class ReadingSessionMachine {
       apply: (data) => {
         this.session = { ...this.session, revision: Math.max(this.session.revision, data.revision) }
         if (this.session.mode !== 'PARENT_CHILD' || !data.interactionEventId) return
-        const answerEvent = { ...data, eventType: 'ANSWER', pageNumber: currentPage, inputText: text }
-        const index = this.events.findIndex(event => event.interactionEventId >= data.interactionEventId)
-        if (index < 0) this.events = [...this.events, answerEvent]
-        else if (this.events[index].interactionEventId === data.interactionEventId) {
-          this.events = this.events.map((event, position) => position === index ? { ...event, ...answerEvent } : event)
-        } else {
-          // A delayed receipt belongs before any navigation event saved after it.
-          this.events = [...this.events.slice(0, index), answerEvent, ...this.events.slice(index)]
-        }
+        const inputText = data.agentReceipt?.inputRedacted || data.agentReceipt?.reason === 'SAFETY_BLOCK'
+          ? undefined : text
+        const answerEvent = { ...data, eventType: 'ANSWER', pageNumber: currentPage, inputText }
+        this.events = mergeReadingReceipt(this.events, answerEvent)
       },
     })
   }
@@ -260,20 +268,24 @@ export class ReadingSessionMachine {
     clientEventId = this.keyFactory('question'),
   } = {}) {
     if (this.session?.status !== 'IN_PROGRESS') throw new Error('请先开始阅读')
-    const expectedRevision = this.session.revision
+    const { readingSessionId, revision: expectedRevision } = this.session
     return this._runMutation({
+      question: this.session.mode === 'PARENT_CHILD',
       canSupersedeInitial: true,
       clientEventId,
       signal,
-      request: () => this.api.submitQuestion(this.session.readingSessionId, {
+      request: () => this.api.submitQuestion(readingSessionId, {
         pageNumber,
         inputText,
         expectedRevision,
         clientEventId,
       }, { signal }),
       apply: (data) => {
-        this.session = { ...this.session, revision: data.revision }
-        this.events = [...this.events, { ...data, pageNumber, eventType: 'ASK' }]
+        this.session = { ...this.session, revision: Math.max(this.session.revision, data.revision) }
+        const event = { ...data, pageNumber, eventType: 'ASK' }
+        if (event.agentReceipt?.version === '2.0' && !event.agentReceipt.inputRedacted
+            && event.agentReceipt.reason !== 'SAFETY_BLOCK') event.inputText = inputText
+        this.events = mergeReadingReceipt(this.events, event)
       },
       result: true,
     })
@@ -342,15 +354,24 @@ export class ReadingSessionMachine {
           if (!recoverable && !initial) throw error
           this.syncRequired = true
           this.unconfirmed = pendingReceipt(operation, this.session.revision, error)
+          let initialQuestion
           if (initial && !this.unconfirmed) {
-            // A rejected skip leaves INITIAL free to commit, even after its connection closes.
+            // INITIAL can still commit after a competing foreground write is rejected.
             try {
-              await initial.initialReply
+              initialQuestion = (await initial.initialReply).data
             } catch (initialError) {
               this.unconfirmed = pendingReceipt(initial, this.session.revision, initialError)
             }
           }
           const recovered = await this.restore(this.session.readingSessionId, { signal })
+          if (!signal?.aborted && error.code === 'SESSION_CONFLICT' && this.activeMutation === operation
+              && operation.retryAfterInitial?.(initialQuestion, recovered)) {
+            // Rebase once with a fresh idempotency key after proving which write won.
+            operation.supersededInitial = null
+            this.pending = true
+            this._emit()
+            continue
+          }
           if (recoverable) {
             throw new RecoverableSessionError(
               isSavedAnswerDependencyError(operation, error)

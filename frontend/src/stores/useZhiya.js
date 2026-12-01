@@ -27,6 +27,7 @@ import {
 import { approveStoryVersion, generateStory } from '../api/storyWorkshop'
 import { previewBooks, mapApiBook } from '../data/preview'
 import { canContinueStory, countReadPages } from '../data/readingProgress'
+import { mergeReadingReceipt } from '../data/readingQuestions'
 import { readingCreationKey } from '../data/readingCreation'
 import { parseMobileRoute } from '../data/mobileRoute'
 
@@ -67,6 +68,7 @@ function emptyWorkshopState() {
   return {
     draft: null,
     generationStatus: 'idle',
+    reviewFromList: false,
     generationError: '',
     pendingGeneration: null,
     approvalBusy: false,
@@ -77,6 +79,7 @@ function emptyWorkshopState() {
     continuationLoading: false,
     continuationError: '',
     switchPending: null,
+    switchedSessionId: null,
     switchBusy: false,
     switchError: '',
   }
@@ -608,16 +611,38 @@ function hasGuardianSession() {
     && state.auth.role === 'GUARDIAN'
 }
 
+// The mobile shell verifies the guardian through its account-scoped request.
+function bindWorkshopGuardian(identity) {
+  const csrf = readCsrfCookie()
+  const guardianId = identity?.role === 'GUARDIAN' && Number.isSafeInteger(identity.accountId) && identity.accountId > 0
+    ? identity.accountId : null
+  if (state.auth.accountId !== guardianId || knownCsrf !== csrf) {
+    authEpoch += 1
+    workshopRequest += 1
+    state.workshop = emptyWorkshopState()
+  }
+  knownCsrf = csrf
+  state.auth = { ...state.auth, accountId: guardianId, role: guardianId ? 'GUARDIAN' : null,
+    authenticated: Boolean(guardianId), status: guardianId ? 'authenticated' : 'anonymous' }
+}
+
 function workshopPayload(form) {
+  const continuation = state.workshop.continuation
+  if (state.workshop.continuationLoading || state.workshop.continuationError) {
+    return { error: '请先核对源阅读会话，再生成续写。' }
+  }
+  const free = !continuation && form?.creationMode === 'FREE'
   const topic = String(form?.topic || '').trim()
   const scene = String(form?.scene || '').trim()
   const characters = [...new Set((form?.characters || []).map((item) => String(item).trim()).filter(Boolean))]
-  if (!topic || !scene || !characters.length) return { error: '请完整选择主题、角色和场景。' }
+  const creativeBrief = continuation ? '' : String(form?.creativeBrief || '').trim()
+  if (free && !creativeBrief) return { error: '请写下你的故事灵感。' }
+  if (creativeBrief.length > 200) return { error: '故事灵感请控制在 200 个字符以内。' }
+  if (!free && (!topic || !scene || !characters.length)) return { error: '请完整选择主题、角色和场景。' }
   if (topic.length > 120 || scene.length > 120 || characters.some((item) => item.length > 120)) {
     return { error: '故事条件每项不能超过 120 个字符。' }
   }
   if (characters.length > 8) return { error: '最多同时使用 8 个角色。' }
-  const continuation = state.workshop.continuation
   if (!continuation && !['AGE_3_4', 'AGE_4_5', 'AGE_5_6'].includes(form?.ageBand)) {
     return { error: '请选择适读年龄段。' }
   }
@@ -635,9 +660,10 @@ function workshopPayload(form) {
             expectedRevision: continuation.session.revision,
           }
         : { ageBand: form.ageBand }),
-      topic,
-      characters,
-      scene,
+      ...(free ? { creationMode: 'FREE' } : { topic, characters, scene }),
+      ...(creativeBrief ? { creativeBrief } : {}),
+      ...(!continuation && form.tone ? { tone: form.tone } : {}),
+      ...(!continuation && form.length ? { length: form.length } : {}),
       branching: Boolean(form?.branching),
       ...(form?.generateIllustrations ? { generateIllustrations: true } : {}),
       clientRequestId: createClientEventId('story'),
@@ -717,17 +743,43 @@ async function retryWorkshopGeneration() {
   return runWorkshopGeneration(request, true)
 }
 
+function restoreWorkshopDraft(draft) {
+  const workshop = state.workshop
+  if (!hasGuardianSession() || draft.status !== 'PENDING_REVIEW' || workshop.pendingGeneration
+      || workshop.approvalBusy || workshop.switchBusy) return false
+  state.workshop = { ...emptyWorkshopState(), draft, generationStatus: 'review', reviewFromList: true }
+  return true
+}
+
 function resetWorkshopDraft() {
   if (['running', 'checking'].includes(state.workshop.generationStatus)) return false
   if (state.workshop.approvalBusy || state.workshop.switchBusy) return false
+  const sourceId = state.workshop.draft?.continuation?.sourceReadingSessionId
+  if (sourceId && state.workshop.reviewFromList && !state.workshop.approvedVersion) {
+    navigate('workshop/continue/' + sourceId)
+    return true
+  }
   state.workshop.draft = null
+  state.workshop.reviewFromList = false
   state.workshop.approvedVersion = null
   state.workshop.generationStatus = 'idle'
   state.workshop.generationError = ''
   state.workshop.pendingGeneration = null
   state.workshop.switchPending = null
+  state.workshop.switchedSessionId = null
   state.workshop.switchError = ''
   return true
+}
+
+async function syncWorkshopSource(sourceSessionId) {
+  if (sourceSessionId) {
+    if (state.workshop.continuation?.session.readingSessionId !== sourceSessionId) {
+      await loadWorkshopContinuation(sourceSessionId)
+    }
+  } else if (state.workshop.continuation || state.workshop.continuationLoading || state.workshop.continuationError) {
+    workshopRequest += 1
+    state.workshop = emptyWorkshopState()
+  }
 }
 
 async function loadWorkshopContinuation(sessionId) {
@@ -861,31 +913,44 @@ async function openApprovedPrivateShelf() {
   }
 }
 
-async function switchWorkshopContinuation() {
+async function switchWorkshopContinuation(openMobileSession) {
   const workshop = state.workshop
   const target = workshop.approvedVersion
   const continuation = workshop.continuation
   if (workshop.switchBusy) return false
-  if (!target?.continuation || !continuation?.session) {
+  if (!target?.continuation) {
     state.workshop.switchError = '当前版本不含可切换的续写快照。'
     return false
   }
-  const payload = state.workshop.switchPending || {
-    childProfileId: continuation.session.childProfileId,
-    storyVersionId: target.storyVersionId,
-    mode: 'PARENT_CHILD',
-    sourceReadingSessionId: continuation.session.readingSessionId,
-    expectedRevision: target.continuation.sourceRevision,
-    clientRequestId: createClientEventId('switch'),
+  if (openMobileSession && workshop.switchedSessionId) {
+    openMobileSession(workshop.switchedSessionId)
+    return true
   }
+  const sourceId = target.continuation.sourceReadingSessionId
   const samePage = currentWorkshopPage()
-  state.workshop.switchPending = payload
   state.workshop.switchBusy = true
   state.workshop.switchError = ''
   try {
-    const session = await createReadingSession(payload)
+    if (!workshop.switchPending) {
+      const source = continuation?.session || (await getReadingSession(sourceId)).session
+      if (!samePage() || state.workshop !== workshop) return false
+      workshop.switchPending = {
+        childProfileId: source.childProfileId,
+        storyVersionId: target.storyVersionId,
+        mode: 'PARENT_CHILD',
+        sourceReadingSessionId: sourceId,
+        expectedRevision: target.continuation.sourceRevision,
+        clientRequestId: createClientEventId('switch'),
+      }
+    }
+    const session = await createReadingSession(workshop.switchPending)
     if (!samePage() || state.workshop !== workshop) return false
     state.workshop.switchPending = null
+    if (openMobileSession) {
+      workshop.switchedSessionId = session.readingSessionId
+      openMobileSession(session.readingSessionId)
+      return true
+    }
     state.currentSession = session
     state.currentBook = mapApiBook(target)
     state.currentEvents = []
@@ -901,7 +966,7 @@ async function switchWorkshopContinuation() {
       || error.status === 504
     if (!unresolved) state.workshop.switchPending = null
     if (error.code === 'CONTINUATION_STALE') {
-      if (await loadWorkshopContinuation(continuation.session.readingSessionId) && samePage()) {
+      if (await loadWorkshopContinuation(sourceId) && samePage()) {
         setToast('源会话进度已更新，请核对前文后重新生成续写。')
       }
       return false
@@ -1021,7 +1086,7 @@ async function refreshIdentity() {
     state.currentSession = null
     state.currentBook = null
     state.sessionLoading = false
-    state.auth.accountId = null
+    state.auth.accountId = identity.accountId
     state.auth.account = localStorage.getItem('zhiya.account') || (verifying ? state.auth.account : '')
     if (verifying && state.auth.account) localStorage.setItem('zhiya.account', state.auth.account)
     state.auth.status = 'authenticated'
@@ -1127,7 +1192,7 @@ async function signIn(account, password) {
     if (!readingSameRoute || (!state.sessionLoading && state.currentSession?.readingSessionId !== route.sessionId)) {
       await syncRoute()
     }
-  } else if (route.name === 'account' && ['growth', 'overview'].includes(route.section)) {
+  } else if (route.name === 'account' && ['growth', 'overview', 'shelf'].includes(route.section)) {
     if (!state.sessionsLoaded && !state.sessionsLoading) await syncRoute()
   } else if (location.hash === entryHash) {
     if (route.name === 'workshop') {
@@ -1837,22 +1902,18 @@ function appendReadingInteraction(operation, result) {
     session.revision = result.revision
   } else if (operation.kind === 'ask') {
     event = { ...result, eventType: 'ASK', pageNumber: operation.payload.pageNumber }
-    session.revision = result.revision
+    if (event.agentReceipt?.version === '2.0' && !event.agentReceipt.inputRedacted
+        && event.agentReceipt.reason !== 'SAFETY_BLOCK') event.inputText = operation.payload.inputText
   } else if (operation.kind === 'answer') {
     event = {
       interactionEventId: result.interactionEventId,
       eventType: 'ANSWER',
       pageNumber: operation.payload.pageNumber,
-      inputText: operation.payload.inputText,
+      inputText: result.agentReceipt?.inputRedacted || result.agentReceipt?.reason === 'SAFETY_BLOCK'
+        ? undefined : operation.payload.inputText,
       replyText: result.replyText,
+      ...(result.agentReceipt ? { agentReceipt: result.agentReceipt } : {}),
       ...(result.followupQuestion ? { followupQuestion: result.followupQuestion } : {}),
-    }
-    session.revision = Math.max(session.revision, result.revision)
-    if (state.currentEvents.some(item => item.interactionEventId === event.interactionEventId)) {
-      state.currentEvents = state.currentEvents.map(item => item.interactionEventId === event.interactionEventId
-        ? { ...item, ...event }
-        : item)
-      return
     }
   } else if (operation.kind === 'branch') {
     event = {
@@ -1865,6 +1926,11 @@ function appendReadingInteraction(operation, result) {
     session.visitedPageNumbers = result.visitedPageNumbers
     session.revision = result.revision
     session.status = 'IN_PROGRESS'
+  }
+  if (operation.kind === 'answer' || operation.kind === 'ask') {
+    session.revision = Math.max(session.revision, result.revision)
+    state.currentEvents = mergeReadingReceipt(state.currentEvents, event)
+    return
   }
   if (event) state.currentEvents = [...state.currentEvents, event]
 }
@@ -1891,7 +1957,9 @@ async function writeReading(operation) {
   const epoch = authEpoch
   const generation = readingEpoch
   const routeHash = location.hash
-  const supersededInitial = ['page', 'finish'].includes(operation.kind) ? activeInitialGuidance : null
+  const skip = operation.kind === 'guidance' && operation.payload.feedback === 'SKIPPED'
+  const chat = ['answer', 'ask'].includes(operation.kind)
+  const supersededInitial = (skip || chat || ['page', 'branch', 'finish'].includes(operation.kind)) ? activeInitialGuidance : null
   // User writes supersede an automatic prompt. The server arbitrates via expectedRevision.
   activeInitialGuidance = initial ? operation : null
   if (!initial) state.sessionBusy = true
@@ -1953,8 +2021,8 @@ async function writeReading(operation) {
         const detail = await getReadingSession(operation.sessionId)
         if (!isCurrent()) return false
         applyReadingDetail(detail)
-        // An answer advances the revision before its reply is ready. Replay its original key after readback.
-        if (!pendingReading || (operation.kind !== 'answer' && detail.session.revision !== operation.payload.expectedRevision)) {
+        // A newer revision alone cannot confirm which answer or question was saved.
+        if (!pendingReading || (!['ask', 'answer'].includes(operation.kind) && detail.session.revision !== operation.payload.expectedRevision)) {
           pendingReading = null
           state.readingSyncRequired = false
         }
@@ -1963,6 +2031,9 @@ async function writeReading(operation) {
             && onlyInitialAdvancedSession(supersededInitial, operation.payload.expectedRevision, detail)) {
           // Only the automatic question won. Reapply the user's action to its confirmed revision.
           state.sessionBusy = false
+          if (skip) return await requestGuidance('SKIPPED')
+          if (chat) return await submitReadingText(operation.payload.inputText, operation.kind)
+          if (operation.kind === 'branch') return await chooseBranch(operation.payload.branchId)
           if (operation.kind === 'finish') return await completeReading()
           return await recordPageChange(operation.payload.pageNumber)
         }
@@ -2002,7 +2073,7 @@ async function refreshReading() {
     }
     applyReadingDetail(detail)
     const operation = pendingReading
-    if (operation && (operation.kind === 'answer' || (
+    if (operation && (['ask', 'answer'].includes(operation.kind) || (
       ['CREATED', 'IN_PROGRESS'].includes(detail.session.status) && detail.session.revision === operation.payload.expectedRevision
     ))) {
       if (Date.now() < operation.retryAt) {
@@ -2185,14 +2256,7 @@ async function handleRoute() {
       replaceRoute('admin/storybooks')
       return
     }
-    if (!route.sourceSessionId && (state.workshop.continuation || state.workshop.continuationLoading || state.workshop.continuationError)) {
-      workshopRequest += 1
-      state.workshop = emptyWorkshopState()
-    }
-    if (route.sourceSessionId
-        && state.workshop.continuation?.session.readingSessionId !== route.sourceSessionId) {
-      await loadWorkshopContinuation(route.sourceSessionId)
-    }
+    await syncWorkshopSource(route.sourceSessionId)
     return
   }
   if (route.name === 'admin') {
@@ -2219,7 +2283,7 @@ async function handleRoute() {
     if (route.previewVersionId || state.auth.authenticated) await loadReaderRoute()
   } else if (route.name === 'child') {
     if (state.auth.status === 'child' && !state.childMode) await restoreChildMode(route.sessionId)
-  } else if (route.name === 'account' && ['growth', 'overview'].includes(route.section)) {
+  } else if (route.name === 'account' && ['growth', 'overview', 'shelf'].includes(route.section)) {
     await loadSessions()
   }
 }
@@ -2265,9 +2329,12 @@ export const zhiyaActions = {
   adminSetStoryStatus,
   adminCreateKnowledge,
   adminUpdateKnowledge,
+  bindWorkshopGuardian,
+  syncWorkshopSource,
   generateWorkshopDraft,
   retryWorkshopGeneration,
   resetWorkshopDraft,
+  restoreWorkshopDraft,
   loadWorkshopContinuation,
   approveWorkshopDraft,
   openApprovedPrivateShelf,
