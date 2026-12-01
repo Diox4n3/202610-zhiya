@@ -116,7 +116,7 @@ def test_synthesis_sources_short_cache_and_authorized_audio(setup):
 def test_prepared_narration_and_child_answer_survive_same_page_feedback_only(setup):
     client, app, auth, path = setup
     now = int(time.time() * 1000)
-    change(path, "INSERT INTO auth_sessions VALUES (1,1,'token',?,NULL)", (now + 60000,))
+    change(path, "INSERT INTO auth_sessions (id,account_id,token_digest,expires_at) VALUES (1,1,'token',?)", (now + 60000,))
     change(path, "INSERT INTO child_grants VALUES (5,1,1,'child',?,?,NULL)", (now - 1000, now + 60000))
     change(path, "INSERT INTO child_grant_books VALUES (5,1)")
     change(path, "UPDATE reading_sessions SET mode='CHILD_SOLO', grant_id=5 WHERE id=10")
@@ -259,7 +259,7 @@ def test_media_expiry_and_withdrawn_content(setup):
 def test_child_grant_scope_expiry_and_revocation(setup):
     client, app, auth, path = setup
     now=int(time.time()*1000)
-    change(path,"INSERT INTO auth_sessions VALUES (1,1,'token',?,NULL)",(now+600000,))
+    change(path,"INSERT INTO auth_sessions (id,account_id,token_digest,expires_at) VALUES (1,1,'token',?)",(now+600000,))
     change(path,"INSERT INTO child_grants VALUES (5,1,1,'child',?,?,NULL)",(now-1000,now+60000))
     change(path,"INSERT INTO child_grant_books VALUES (5,1)")
     change(path,"UPDATE reading_sessions SET mode='CHILD_SOLO',grant_id=5 WHERE id=10")

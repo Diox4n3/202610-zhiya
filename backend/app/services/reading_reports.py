@@ -18,9 +18,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.core.config import database_path
-from app.db.connection import connect, database_ready
+from app.db.connection import STARTUP_TABLES, connect, database_ready
 from app.db.continuation_migration import migrate_continuations
 from app.db.device_migration import migrate_devices
+from app.db.workshop_migration import migrate_workshop_jobs
 from app.services.device_auth import DeviceConfig, reconcile_device_gate
 from app.services.reading_agent import matching_answer_excerpt, page_clauses
 
@@ -215,13 +216,14 @@ def ensure_startup_recovered() -> bool:
     with _recovery_lock:
         if target in _recovered_paths:
             return True
-        if not database_ready(target):
+        if not database_ready(target, required_tables=STARTUP_TABLES):
             return False
         try:
             with closing(connect(timeout=0.3)) as db, db:
                 migrate_continuations(db)
                 migrate_devices(db)
                 db.execute("BEGIN IMMEDIATE")
+                migrate_workshop_jobs(db)
                 reconcile_device_gate(db, DeviceConfig.from_env(), int(time.time() * 1000))
                 db.execute("""CREATE TABLE IF NOT EXISTS admin_write_receipts (
                     admin_id INTEGER NOT NULL REFERENCES accounts(id),
