@@ -1,5 +1,6 @@
 """Tests for API-026 story version approvals and API-011 atomic continuation switching (TC-FR17-04/05)."""
 
+import asyncio
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -7,7 +8,9 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -56,6 +59,90 @@ def _deny_image_read(monkeypatch, path):
         return read_bytes(candidate)
 
     monkeypatch.setattr(Path, "read_bytes", read)
+
+
+@pytest.mark.parametrize(("mode", "illustrated", "issue"), [
+    (mode, illustrated, None) for mode in ("QUICK", "FREE", "CONTINUATION") for illustrated in (False, True)
+] + [("QUICK", True, issue) for issue in ("page_count", "choice_count", "missing_art", "cast_reference", "safety",
+                                         "copied_page")] + [("CONTINUATION", True, "copied_prefix")])
+def test_workshop_modes_send_effective_model_budget(mode, illustrated, issue, caplog):
+    from app.adapters.model import ModelAdapter
+    from app.api.v1.story_generations import StoryCreationSpec, generate_text
+    from app.config import Settings
+    from app.model_gateway import ModelGateway
+
+    settings = Settings(model_api_key="fixture-only", model_max_tokens=512,
+                        model_workshop_illustration_max_tokens=1536)
+    spec = {"ageBand": "AGE_4_5", "topic": "观察", "characters": ["小海獭"], "scene": "海边",
+            "branching": False, "clientRequestId": "diagnostic-token-case", "generateIllustrations": illustrated}
+    source = None
+    carried_pages = []
+    if mode == "FREE":
+        spec.update(creationMode="FREE", creativeBrief="小海獭观察海边的小花。")
+    if mode == "CONTINUATION":
+        spec.pop("ageBand")
+        spec.update(sourceReadingSessionId=1, expectedRevision=1)
+        source = {"age_band": "AGE_4_5"}
+        carried_pages = [{"body_text": "小海獭走到沙滩。"}]
+    payload = StoryCreationSpec.model_validate(spec)
+    pages = ["一只小鸟飞过。", "沙滩上有朵小花。", "小海獭数着花瓣。", "天边升起月亮。"][:4 - len(carried_pages)]
+
+    outbound = []
+
+    def provider(request):
+        outgoing = json.loads(request.content)
+        outbound.append(outgoing)
+        story = {"title": "海边的花", "pages": pages}
+        if illustrated:
+            story.update(imageScenes=["夕阳下飞翔的海鸟", "沙滩上的粉花", "海獭俯身观察花朵",
+                                      "远处的弯月"][:len(pages)], imageCast=[[] for _ in pages])
+        if issue == "page_count":
+            story["pages"] = pages[:-1]
+        elif issue == "choice_count":
+            story["choices"] = ["走近花丛"]
+        elif issue == "missing_art":
+            del story["imageScenes"], story["imageCast"]
+        elif issue == "cast_reference":
+            story["imageCast"][0] = ["未登记角色"]
+        elif issue in ("copied_page", "copied_prefix"):
+            story["imageScenes"][0] = pages[0] if issue == "copied_page" else carried_pages[0]["body_text"]
+        elif issue == "safety":
+            story["pages"] = ["请说出你的家庭住址。", *pages[1:]]
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(story)},
+        }]})
+
+    async def run():
+        async with ModelGateway(settings, transport=httpx.MockTransport(provider)) as gateway:
+            state = SimpleNamespace(model_adapter=ModelAdapter(gateway), model_settings=settings)
+            request = SimpleNamespace(app=SimpleNamespace(state=state), state=SimpleNamespace(request_id="qa-workshop"))
+            return await generate_text(request, payload, source, carried_pages, 4, None,
+                                       include_illustrations=illustrated)
+
+    with caplog.at_level("INFO", logger="zhiya.model"):
+        if issue:
+            with pytest.raises(ValueError):
+                asyncio.run(run())
+        else:
+            assert asyncio.run(run()).pages == pages
+    assert len(outbound) == 1 and outbound[0]["max_tokens"] == 512
+    assert ("imageScenes" in outbound[0]["messages"][0]["content"]) is illustrated
+    info = json.loads(next(record.args[0] for record in caplog.records
+                           if record.msg == "model_response_diagnostic %s"))
+    assert info["request_id"] == "qa-workshop"
+    assert info["requested_task_token_budget"] == (1536 if illustrated else None)
+    assert info["json_parse_valid"] and info["generated_text_valid"]
+    assert info["page_count_match"] is (issue != "page_count")
+    assert info["choice_count_match"] is (issue != "choice_count")
+    assert info["image_scene_count_match"] is ((issue != "missing_art") if illustrated else None)
+    assert info["image_cast_count_match"] is ((issue != "missing_art") if illustrated else None)
+    assert info["image_cast_reference_valid"] is ((issue != "cast_reference") if illustrated else None)
+    assert info["content_safety_passed"] is (issue != "safety")
+    if illustrated and issue in (None, "copied_page", "copied_prefix"):
+        assert info["image_scene_copies_page"] is (issue is not None)
+    else:
+        assert info["image_scene_copies_page"] is None
+    assert "请说出你的家庭住址" not in caplog.text
 
 
 def test_workshop_contract_includes_live_operations_and_free_creation_example():
