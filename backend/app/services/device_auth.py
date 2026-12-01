@@ -190,6 +190,8 @@ def revoke_pairings(db, *, field: str, value, now_ms: int, reason: str = 'UPSTRE
 def settle_expired_pairings(db, now_ms: int) -> int:
     """Run before allocating a slot, inside the same BEGIN IMMEDIATE transaction."""
     require_transaction(db)
-    return db.execute("""UPDATE device_pairings SET status='EXPIRED',terminal_at=?,terminal_reason='EXPIRED',
-        code_digest=NULL,token_digest=NULL WHERE (status='PENDING' AND code_expires_at<=?)
-        OR (status='ACTIVE' AND token_expires_at<=?)""", (now_ms,now_ms,now_ms)).rowcount
+    return db.execute("""UPDATE device_pairings SET status='EXPIRED',
+        terminal_at=CASE status WHEN 'PENDING' THEN code_expires_at ELSE token_expires_at END,
+        terminal_reason='EXPIRED',code_digest=NULL,token_digest=NULL
+        WHERE (status='PENDING' AND code_expires_at<=?) OR (status='ACTIVE' AND token_expires_at<=?)""",
+        (now_ms, now_ms)).rowcount

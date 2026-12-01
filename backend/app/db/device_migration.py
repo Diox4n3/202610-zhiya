@@ -125,6 +125,16 @@ BEGIN
         terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
     WHERE version_id=OLD.id AND status IN ('PENDING','ACTIVE');
 END;
+CREATE TRIGGER IF NOT EXISTS device_a2_version_source_status
+AFTER UPDATE OF status ON story_versions
+WHEN EXISTS (SELECT 1 FROM storybooks b WHERE b.id=NEW.storybook_id AND
+    ((b.source_type='LIBRARY' AND NEW.status='APPROVED_PRIVATE') OR
+     (b.source_type='ORIGINAL' AND NEW.status='PUBLISHED')))
+BEGIN
+    UPDATE device_pairings SET status='REVOKED',terminal_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+        terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
+    WHERE version_id=OLD.id AND status IN ('PENDING','ACTIVE');
+END;
 CREATE TRIGGER IF NOT EXISTS device_a2_guardian_role
 AFTER UPDATE OF role ON accounts
 WHEN NEW.role <> 'GUARDIAN'

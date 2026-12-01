@@ -173,7 +173,7 @@ class DatabaseTests(unittest.TestCase):
                 "reading_reports", "request_executions", "knowledge_items", "event_evidence",
                 "admin_write_receipts", "admin_audit_events", "workshop_generation_jobs",
                 "device_auth_state", "device_pairings", "device_pairing_issue_receipts",
-                "device_event_receipts", "device_event_origins",
+                "device_event_receipts", "device_event_origins", "device_pairing_rate_events",
             })
             job_links = {(row[2], row[3], row[6]) for row in db.execute("PRAGMA foreign_key_list(workshop_generation_jobs)")}
             self.assertEqual(job_links, {("request_executions", "id", "CASCADE"),

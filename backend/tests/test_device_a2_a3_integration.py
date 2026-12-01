@@ -1,0 +1,635 @@
+import base64
+import hashlib
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+import time
+from contextlib import closing
+from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.v1.auth import csrf_for, token_digest
+from app.api.v1.devices import router
+from app.config import Settings
+from app.db.connection import connect
+from app.db.device_migration import migrate_devices
+from app.main import create_app
+from app.model_gateway import ModelGateway
+from app.services.device_auth import KEY_NAMES, DeviceAuthError, DeviceConfig
+from app.services.device_pairing import cancel_pairing, claim_pairing, enable_isolated_gate, issue_pairing
+from app.services.device_reading import build_assignment
+from app.services.yaya_agent_config import YayaSettings
+from app.speech_config import SpeechSettings
+from app.voice_gateway import VoiceGateway
+
+PAIRINGS = "/api/v1/devices/pairing-sessions"
+CLAIM = "/api/v1/devices/pairings/claim"
+SCHEMA = Path(__file__).resolve().parents[2] / "database/schema.sql"
+GUARDIAN = "test-guardian-session"
+RELOGIN = "test-guardian-relogin"
+OTHER = "test-other-session"
+ADMIN = "test-admin-session"
+DEVICE = "installation-001"
+KEYS = (b"a" * 32, b"b" * 32, b"c" * 32)
+CONFIG = DeviceConfig(True, KEYS)
+
+
+def base64url(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+PROOF = base64url(bytes(range(32)))
+COMMITMENT = base64url(hashlib.sha256(bytes(range(32))).digest())
+
+
+def guardian_headers(token=GUARDIAN):
+    return {"Cookie": f"zhiya_session={token}", "X-CSRF-Token": csrf_for(token)}
+
+
+def issue_body(session=1, device=DEVICE, key="issue-1"):
+    return {"readingSessionId": session, "deviceId": device, "deviceCommitment": COMMITMENT, "clientRequestId": key}
+
+
+def claim_body(code, device=DEVICE, proof=PROOF):
+    return {"deviceId": device, "pairingCode": code, "deviceProof": proof}
+
+
+def assert_error(response, status, code, *, retryable=False):
+    assert response.status_code == status, response.text
+    assert response.headers["Cache-Control"] == "private, no-store"
+    envelope = response.json()
+    assert set(envelope) == {"error", "requestId"}
+    assert envelope["requestId"] == response.headers["X-Request-ID"]
+    assert set(envelope["error"]) == {"code", "message", "retryable"}
+    assert envelope["error"]["code"] == code
+    assert envelope["error"]["retryable"] is retryable
+    assert isinstance(envelope["error"]["message"], str)
+    return envelope["error"]
+
+
+def assert_data(response, status):
+    assert response.status_code == status, response.text
+    assert response.headers["Cache-Control"] == "private, no-store"
+    envelope = response.json()
+    assert set(envelope) == {"data", "requestId"}
+    assert envelope["requestId"] == response.headers["X-Request-ID"]
+    return envelope["data"]
+
+
+@pytest.fixture
+def database(tmp_path, monkeypatch):
+    path = tmp_path / "device.sqlite3"
+    path.touch()
+    monkeypatch.setenv("ZHIYA_DB_PATH", str(path))
+    monkeypatch.setenv("ZHIYA_DEVICE_API_ENABLED", "true")
+    for name, key in zip(KEY_NAMES, KEYS, strict=True):
+        monkeypatch.setenv(name, base64url(key))
+    now = int(time.time() * 1000)
+    with closing(connect()) as db, db:
+        db.executescript(SCHEMA.read_text(encoding="utf-8"))
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""INSERT INTO accounts(id,account,password_hash,role,created_at)
+            VALUES (1,'guardian-test','!','GUARDIAN',1),(2,'admin-test','!','ADMIN',1),(3,'second-test','!','GUARDIAN',1)""")
+        db.executemany("""INSERT INTO auth_sessions(id,account_id,token_digest,expires_at,authenticated_at)
+            VALUES (?,?,?,?,?)""", [
+                (1, 1, token_digest(GUARDIAN), now + 3_600_000, now),
+                (2, 2, token_digest(ADMIN), now + 3_600_000, now),
+                (3, 3, token_digest(OTHER), now + 3_600_000, now),
+                (4, 1, token_digest(RELOGIN), now + 3_600_000, now),
+            ])
+        db.execute("""INSERT INTO child_profiles(id,guardian_id,age_band,preferred_minutes,created_at,updated_at)
+            VALUES (1,1,'AGE_3_4',10,1,1),(2,3,'AGE_3_4',10,1,1)""")
+        db.execute("INSERT INTO storybooks(id,source_type,created_at) VALUES (1,'LIBRARY',1)")
+        db.execute("""INSERT INTO story_versions(id,storybook_id,version_no,title,topics_json,age_min,age_max,
+            license_note,status,reviewed_by_id,reviewed_at,created_at,branching)
+            VALUES (1,1,3,'fixture','[]',3,4,'fixture','PUBLISHED',2,1,1,0)""")
+        db.execute("""INSERT INTO story_pages(version_id,page_no,body_text,image_ref,default_next_page_number)
+            VALUES (1,2,'other-page-text','fake-page-two.jpg',NULL),(1,1,'current-page-text','fake-page-one.jpg',2)""")
+        db.execute("""INSERT INTO reading_sessions(id,profile_id,version_id,current_page_no,mode,status,revision,
+            visited_pages_json,created_at,started_at) VALUES
+            (1,1,1,1,'PARENT_CHILD','IN_PROGRESS',1,'[1]',1,1),(2,2,1,2,'PARENT_CHILD','IN_PROGRESS',1,'[2]',1,1)""")
+        db.execute("""INSERT INTO interaction_events(id,session_id,version_id,request_key,request_digest,
+            response_json,page_no,event_type,result_status,revision_after,created_at) VALUES
+            (1,1,1,NULL,'fixture','{}',1,'STARTED','SUCCESS',1,1),
+            (2,2,1,NULL,'fixture','{}',2,'STARTED','SUCCESS',1,1)""")
+        enable_isolated_gate(db, CONFIG)
+    return now
+
+
+@pytest.fixture
+def client(database, monkeypatch):
+    outbound = []
+
+    async def call_provider(*args, **kwargs):
+        outbound.append("provider")
+        pytest.fail("unexpected provider request")
+
+    monkeypatch.setattr(ModelGateway, "generate", call_provider)
+    monkeypatch.setattr(ModelGateway, "generate_detailed", call_provider)
+    monkeypatch.setattr(VoiceGateway, "transcribe", call_provider)
+    monkeypatch.setattr(VoiceGateway, "synthesize", call_provider)
+    app = create_app(Settings(), SpeechSettings(), yaya_settings=YayaSettings())
+    assert not any(getattr(route, "path", "").startswith("/api/v1/devices") for route in app.routes)
+    assert not any(path.startswith("/api/v1/devices") for path in app.openapi()["paths"])
+    app.include_router(router)
+    with TestClient(app, base_url="https://testserver", client=("test-peer", 50000)) as isolated:
+        yield isolated
+    assert outbound == []
+
+
+def issue_http(client, **kwargs):
+    return assert_data(client.post(PAIRINGS, headers=guardian_headers(), json=issue_body(**kwargs)), 201)
+
+
+def test_duplicate_content_type_is_rejected(client):
+    headers = list(guardian_headers().items()) + [
+        ("Content-Type", "application/json"), ("Content-Type", "text/plain"),
+    ]
+    assert_error(client.post(PAIRINGS, headers=headers, json=issue_body()), 422, "VALIDATION_ERROR")
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM device_pairings").fetchone()[0] == 0
+
+
+def test_revoke_requires_recent_authentication_in_isolation(client):
+    issued = issue_http(client)
+    with closing(connect()) as db, db:
+        db.execute("UPDATE auth_sessions SET authenticated_at=NULL WHERE id=4")
+    route = f"{PAIRINGS}/{issued['pairingId']}"
+    assert_error(client.delete(route, headers=guardian_headers(RELOGIN)), 403, "REAUTH_REQUIRED")
+    assert_data(client.get(PAIRINGS, params={"readingSessionId": 1}, headers=guardian_headers(RELOGIN)), 200)
+    response = client.delete(route, headers=guardian_headers())
+    assert response.status_code == 204
+    assert response.content == b""
+    assert response.headers["Cache-Control"] == "private, no-store"
+
+
+def test_late_first_settlement_respects_terminal_retention(client, monkeypatch):
+    issued = issue_http(client)
+    with closing(connect()) as db, db:
+        expires, = db.execute("SELECT code_expires_at FROM device_pairings").fetchone()
+        db.execute("UPDATE auth_sessions SET expires_at=? WHERE id=4", (expires + 90_000_000,))
+    monkeypatch.setattr("app.api.v1.devices.time", SimpleNamespace(time=lambda: (expires + 86_400_000 + 0.25) / 1000))
+    status = client.get(PAIRINGS, params={"readingSessionId": 1}, headers=guardian_headers(RELOGIN))
+    assert assert_data(status, 200) == {"pairing": None}
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM device_pairing_issue_receipts WHERE pairing_id=?", (issued["pairingId"],)).fetchone()[0] == 0
+
+
+def lookup(client, token=GUARDIAN, session=1):
+    return client.get(PAIRINGS, params={"readingSessionId": session}, headers=guardian_headers(token))
+
+
+def test_pairing_http_recovery_and_credential_boundaries(client, monkeypatch):
+    monkeypatch.setattr("app.services.device_pairing.secrets.randbelow", lambda _: 1234)
+    assert assert_data(lookup(client), 200) == {"pairing": None}
+    issued = issue_http(client)
+    assert set(issued) == {"pairingId", "pairingCode", "expiresAt"}
+    assert issued["pairingCode"] == "00001234"
+    assert assert_data(lookup(client, token=RELOGIN), 200) == {
+        "pairing": {"pairingId": issued["pairingId"], "status": "PENDING", "expiresAt": issued["expiresAt"]}
+    }
+    assert_error(client.post(PAIRINGS, headers=guardian_headers(RELOGIN), json=issue_body()), 409, "PAIRING_ALREADY_ISSUED")
+    assert_error(client.post(PAIRINGS, headers=guardian_headers(), json=issue_body(device="installation-002")),
+                 409, "IDEMPOTENCY_CONFLICT")
+    assert_error(lookup(client, token=OTHER), 404, "RESOURCE_NOT_FOUND")
+    assert_error(client.post(PAIRINGS, headers=guardian_headers(OTHER), json=issue_body()), 404, "RESOURCE_NOT_FOUND")
+    assert_error(client.post(PAIRINGS, headers=guardian_headers(OTHER), json=issue_body(session=2)),
+                 409, "PAIRING_CONFLICT")
+    missing = assert_error(client.post(CLAIM, json=claim_body("00001235")), 404, "RESOURCE_NOT_FOUND")
+    for payload in (claim_body("00001234", device="installation-002"),
+                    claim_body("00001234", proof=PROOF[0].swapcase() + PROOF[1:])):
+        assert assert_error(client.post(CLAIM, json=payload), 404, "RESOURCE_NOT_FOUND") == missing
+    redeemed = assert_data(client.post(CLAIM, json=claim_body("00001234")), 201)
+    assert set(redeemed) == {"deviceId", "accessToken", "expiresAt"}
+    assert len(redeemed["accessToken"]) == 43 and redeemed["deviceId"] == DEVICE
+    assert assert_error(client.post(CLAIM, json=claim_body("00001234")), 404, "RESOURCE_NOT_FOUND") == missing
+    assert assert_data(lookup(client, token=RELOGIN), 200) == {
+        "pairing": {"pairingId": issued["pairingId"], "status": "ACTIVE", "expiresAt": redeemed["expiresAt"]}
+    }
+    with closing(connect()) as db:
+        stored = db.execute("SELECT code_digest,token_digest,issued_by_session_id FROM device_pairings").fetchone()
+        assert stored[0] is None and stored[1] != redeemed["accessToken"] and stored[2] == 1
+    route = f"{PAIRINGS}/{issued['pairingId']}"
+    assert_error(client.delete(route, headers=guardian_headers(OTHER)), 404, "RESOURCE_NOT_FOUND")
+    assert_error(client.delete(route, headers={"Cookie": f"zhiya_session={RELOGIN}"}), 403, "CSRF_INVALID")
+    for _ in range(2):
+        response = client.delete(route, headers=guardian_headers(RELOGIN))
+        assert response.status_code == 204 and response.content == b""
+        assert response.headers["Cache-Control"] == "private, no-store"
+    assert assert_data(lookup(client), 200)["pairing"]["status"] == "REVOKED"
+    assert issue_http(client, key="replacement")["pairingId"] != issued["pairingId"]
+    assert rejected_assignment(redeemed["accessToken"]) == (401, "AUTH_REQUIRED")
+
+
+@pytest.mark.parametrize("age_ms", [None, -1, 300000, 300001], ids=["legacy-null", "future", "exact", "over"])
+def test_issue_recent_auth_boundary(client, database, monkeypatch, age_ms):
+    monkeypatch.setattr("app.api.v1.devices.time", SimpleNamespace(time=lambda: (database + 0.25) / 1000))
+    with closing(connect()) as db, db:
+        db.execute("UPDATE auth_sessions SET authenticated_at=? WHERE id=1",
+                   (None if age_ms is None else database - age_ms,))
+    response = client.post(PAIRINGS, headers=guardian_headers(), json=issue_body())
+    if age_ms == 300000:
+        assert_data(response, 201)
+    else:
+        assert_error(response, 403, "REAUTH_REQUIRED")
+
+
+def test_four_pairing_routes_auth_and_shape(client, database):
+    valid = guardian_headers()
+    assert_error(client.post(PAIRINGS, json=issue_body()), 401, "AUTH_REQUIRED")
+    assert_error(client.post(PAIRINGS, headers={"Cookie": valid["Cookie"]}, json=issue_body()), 403, "CSRF_INVALID")
+    assert_error(lookup(client, token=ADMIN), 403, "FORBIDDEN")
+    with closing(connect()) as db, db:
+        db.execute("""INSERT INTO child_grants(profile_id,issued_by_session_id,token_digest,issued_at,expires_at)
+            VALUES(1,4,?,?,?)""", (token_digest("test-child-session"), database, database + 60_000))
+    assert_error(client.post(PAIRINGS, headers=guardian_headers("test-child-session"), json=issue_body()), 403, "FORBIDDEN")
+    mixed = {**valid, "Authorization": f"Bearer {PROOF}"}
+    issued = issue_http(client)
+    route = f"{PAIRINGS}/{issued['pairingId']}"
+    requests = (
+        ("POST", PAIRINGS, {"json": issue_body()}),
+        ("GET", PAIRINGS, {"params": {"readingSessionId": 1}}),
+        ("POST", CLAIM, {"json": claim_body(issued["pairingCode"])}),
+        ("DELETE", route, {}),
+    )
+    for method, path, kwargs in requests:
+        assert_error(client.request(method, path, headers=mixed, **kwargs), 401, "AUTH_REQUIRED")
+    for headers in (valid, {"Authorization": f"Bearer {PROOF}"}):
+        assert_error(client.post(CLAIM, headers=headers, json=claim_body(issued["pairingCode"])), 401, "AUTH_REQUIRED")
+    assert_error(client.get(PAIRINGS, params={"readingSessionId": "01"}, headers=valid), 422, "VALIDATION_ERROR")
+    assert_error(client.get(PAIRINGS, params=[("readingSessionId", 1)] * 2, headers=valid), 422, "VALIDATION_ERROR")
+    assert_error(client.get(PAIRINGS, params={"readingSessionId": 9007199254740992}, headers=valid), 422, "VALIDATION_ERROR")
+    assert_error(client.request("GET", PAIRINGS, params={"readingSessionId": 1}, headers=valid, content=b"{}"),
+                 422, "VALIDATION_ERROR")
+    assert_error(client.request("DELETE", route, headers=valid, content=b"{}"), 422, "VALIDATION_ERROR")
+    assert_error(client.delete(f"{PAIRINGS}/not-a-pairing", headers=valid), 422, "VALIDATION_ERROR")
+    assert assert_data(lookup(client), 200)["pairing"]["status"] == "PENDING"
+
+
+@pytest.mark.parametrize("body", [
+    b'{"readingSessionId":1,"readingSessionId":1}',
+    b'{"nested":{"name":1,"name":2}}',
+    b'{"value":NaN}',
+    b'{"value":Infinity}',
+    b'{"value":"\xff"}',
+    br'{"value":"\u0000"}',
+    br'{"value":"\ud800"}',
+    b"\xef\xbb\xbf{}",
+    b"{}{}",
+    b"null",
+])
+def test_strict_json_errors(client, body):
+    headers = {**guardian_headers(), "Content-Type": "application/json"}
+    assert_error(client.post(PAIRINGS, headers=headers, content=body), 422, "VALIDATION_ERROR")
+
+
+def test_payload_limits_scalars_and_proof_encoding(client):
+    body = issue_body()
+    for payload in (
+        dict(body, readingSessionId=True), dict(body, readingSessionId=1.0), dict(body, readingSessionId="1"),
+        dict(body, childProfileId=1), dict(body, deviceCommitment=COMMITMENT + "="),
+        dict(body, deviceCommitment=COMMITMENT[:-1] + "B"), dict(body, deviceCommitment="%41" + COMMITMENT[1:]),
+    ):
+        assert_error(client.post(PAIRINGS, headers=guardian_headers(), json=payload), 422, "VALIDATION_ERROR")
+    headers = {**guardian_headers(), "Content-Type": "application/json"}
+    assert_error(client.post(PAIRINGS, headers={**headers, "Content-Length": "2049"}, content=b"{}"), 413, "REQUEST_TOO_LARGE")
+    chunks = iter([b" " * 1024, b" " * 1024, b" "])
+    assert_error(client.post(PAIRINGS, headers=headers, content=chunks), 413, "REQUEST_TOO_LARGE")
+    boundary = client.build_request("POST", PAIRINGS, json=body).content
+    boundary += b" " * (2048 - len(boundary))
+    issued = assert_data(client.post(PAIRINGS, headers=headers, content=boundary), 201)
+    for invalid in (12345678, "1234567", "１２３４５６７８", " " + issued["pairingCode"][1:]):
+        assert_error(client.post(CLAIM, json=claim_body(invalid)), 422, "VALIDATION_ERROR")
+    for proof in (PROOF[:-1] + "B", PROOF + "=", PROOF[:-2], PROOF + " "):
+        assert_error(client.post(CLAIM, json=claim_body(issued["pairingCode"], proof=proof)), 422, "VALIDATION_ERROR")
+    assert_data(client.post(CLAIM, json=claim_body(issued["pairingCode"])), 201)
+
+
+def test_persistent_http_rate_limits_ignore_untrusted_forwarding(client, database, monkeypatch):
+    monkeypatch.setattr("app.api.v1.devices.time", SimpleNamespace(time=lambda: (database + 0.25) / 1000))
+    for idx in range(10):
+        response = client.post(CLAIM, headers={"X-Forwarded-For": f"192.0.2.{idx}"}, json=claim_body("00000000"))
+        assert_error(response, 404, "RESOURCE_NOT_FOUND")
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM device_pairing_rate_events").fetchone()[0] == 20
+    response = client.post(CLAIM, headers={"X-Forwarded-For": "192.0.2.100"}, json=claim_body("00000000"))
+    assert_error(response, 429, "RATE_LIMITED", retryable=True)
+    assert response.headers["Retry-After"] == "60"
+    for idx in range(5):
+        assert_error(client.post(PAIRINGS, headers=guardian_headers(RELOGIN if idx % 2 else GUARDIAN),
+                                 json=issue_body(session=99, key=f"miss-{idx}")), 404, "RESOURCE_NOT_FOUND")
+    response = client.post(PAIRINGS, headers=guardian_headers(), json=issue_body())
+    assert_error(response, 429, "RATE_LIMITED", retryable=True)
+    assert response.headers["Retry-After"] == "60"
+    monkeypatch.setattr("app.api.v1.devices.time", SimpleNamespace(time=lambda: (database + 60_000 + 0.25) / 1000))
+    issue_http(client)
+
+
+def test_global_attempt_budget_across_sources(database):
+    args = {"body": claim_body("00000000"), "now": database}
+    for idx in range(120):
+        assert call_pairing(claim_pairing, source=f"peer-{idx // 10}", **args) == (404, "RESOURCE_NOT_FOUND")
+    assert call_pairing(claim_pairing, source="new-peer", **args) == (429, "RATE_LIMITED")
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM device_pairing_rate_events").fetchone()[0] == 240
+
+
+def call_pairing(fn, *, start=None, **kwargs):
+    with closing(connect()) as db, db:
+        assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        if start is not None:
+            start.wait(timeout=5)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            return 204 if (outcome := fn(db, CONFIG, **kwargs)) is None else outcome
+        except DeviceAuthError as exc:
+            return exc.status, exc.code
+
+
+def concurrent_pairing(*operations):
+    start = Barrier(len(operations))
+    with ThreadPoolExecutor(max_workers=len(operations)) as threads:
+        futures = [threads.submit(call_pairing, fn, start=start, **kwargs) for fn, kwargs in operations]
+        return [future.result(timeout=10) for future in futures]
+
+
+@pytest.mark.parametrize("same_session", [True, False], ids=["one-session", "one-installation-across-families"])
+def test_two_connections_compete_for_one_slot(database, same_session):
+    first, second = concurrent_pairing(
+        (issue_pairing, {"guardian": 1, "auth_session": 1, "body": issue_body(), "now": database}),
+        (issue_pairing, {"guardian": 1 if same_session else 3, "auth_session": 4 if same_session else 3,
+                         "body": issue_body(session=1 if same_session else 2,
+                                            device="installation-002" if same_session else DEVICE, key="race"),
+                         "now": database}),
+    )
+    results = (first, second)
+    assert sum(isinstance(item, dict) for item in results) == 1
+    assert (409, "PAIRING_CONFLICT") in results
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM device_pairings WHERE status='PENDING'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("revoke", [False, True], ids=["claim-twice", "claim-vs-revoke"])
+def test_two_connections_consume_or_cancel_atomically(database, revoke):
+    issued = call_pairing(issue_pairing, guardian=1, auth_session=1, body=issue_body(), now=database)
+    claim = (claim_pairing, {"body": claim_body(issued["pairingCode"]), "source": "race-peer", "now": database})
+    cancel = (cancel_pairing, {"guardian": 1, "auth_session": 4, "pairing_id": issued["pairingId"], "now": database})
+    first, second = concurrent_pairing(claim, cancel if revoke else claim)
+    with closing(connect()) as db:
+        rows = [tuple(row) for row in db.execute("SELECT status,code_digest,token_digest FROM device_pairings")]
+    if revoke:
+        assert second == 204
+        assert rows == [("REVOKED", None, None)]
+        if isinstance(first, dict):
+            assert rejected_assignment(first["accessToken"]) == (401, "AUTH_REQUIRED")
+        else:
+            assert first == (404, "RESOURCE_NOT_FOUND")
+    else:
+        assert (404, "RESOURCE_NOT_FOUND") in (first, second)
+        assert sum(isinstance(item, dict) for item in (first, second)) == 1
+        assert len(rows) == 1 and rows[0][:2] == ("ACTIVE", None) and rows[0][2] is not None
+
+
+def assignment(token, *, cookies=()):
+    with closing(connect()) as db, db:
+        db.execute("BEGIN")
+        return build_assignment(db, CONFIG, authorization=[f"Bearer {token}"], cookies=cookies,
+                                now_ms=int(time.time() * 1000))
+
+
+def rejected_assignment(token, **kwargs):
+    with pytest.raises(DeviceAuthError) as caught:
+        assignment(token, **kwargs)
+    return caught.value.status, caught.value.code
+
+
+def claim_http(client, **kwargs):
+    issued = issue_http(client, **kwargs)
+    redeemed = assert_data(client.post(CLAIM, json=claim_body(issued["pairingCode"], device=kwargs.get("device", DEVICE))), 201)
+    return issued, redeemed
+
+
+def add_event_receipt(db, pairing_id, event, *, key, generation, session=1, page=1, revision=2):
+    db.execute("""INSERT INTO interaction_events(id,session_id,version_id,request_key,request_digest,
+        response_json,page_no,event_type,result_status,revision_after,created_at)
+        VALUES (?,?,1,?,'fixture','{}',?,'PAGE_CHANGED','SUCCESS',?,1)""", (event, session, key, page, revision))
+    db.execute("INSERT INTO device_event_origins(interaction_event_id,pairing_generation) VALUES (?,?)", (event, generation))
+    db.execute("""INSERT INTO device_event_receipts(pairing_id,client_event_id,request_digest,outcome,
+        interaction_event_id,revision,response_status,created_at) VALUES (?,? ,?,'SUCCEEDED',?,?,201,1)""",
+        (pairing_id, key, "x" * 64, event, revision))
+
+
+def test_assignment_narrow_dto_current_generation_and_utf8(client):
+    first, old = claim_http(client)
+    with closing(connect()) as db, db:
+        generation, = db.execute("SELECT generation FROM device_pairings WHERE pairing_id=?", (first["pairingId"],)).fetchone()
+        add_event_receipt(db, first["pairingId"], 3, key="first", generation=generation, page=2)
+        db.execute("""UPDATE reading_sessions SET current_page_no=2,revision=2,visited_pages_json='[1,2]' WHERE id=1""")
+    assert assignment(old["accessToken"])["lastDeviceEvent"] == {"clientEventId": "first", "interactionEventId": 3, "revision": 2}
+    assert client.delete(f"{PAIRINGS}/{first['pairingId']}", headers=guardian_headers()).status_code == 204
+    second, current = claim_http(client, key="second")
+    assert rejected_assignment(old["accessToken"]) == (401, "AUTH_REQUIRED")
+    assert rejected_assignment(current["accessToken"], cookies=["zhiya_session=test"]) == (401, "AUTH_REQUIRED")
+    with closing(connect()) as db, db:
+        new_generation, = db.execute("SELECT generation FROM device_pairings WHERE pairing_id=?", (second["pairingId"],)).fetchone()
+        add_event_receipt(db, second["pairingId"], 4, key="other-family", generation=new_generation, session=2, page=2, revision=3)
+        add_event_receipt(db, second["pairingId"], 5, key="old-generation", generation=generation, page=2, revision=3)
+        db.execute("UPDATE reading_sessions SET revision=4 WHERE id=1")
+        db.execute("UPDATE story_pages SET body_text=?,default_next_page_number=1 WHERE version_id=1 AND page_no=2", ("芽" * 256,))
+    assert assignment(current["accessToken"]) == {
+        "deviceId": DEVICE, "readingSessionId": 1, "storybookId": 1, "storyVersionId": 1, "versionNumber": 3,
+        "mode": "PARENT_CHILD", "status": "IN_PROGRESS", "expiresAt": current["expiresAt"], "currentPage": 2, "revision": 4,
+        "page": {"text": "芽" * 256, "imageRef": None, "defaultNextPageNumber": None},
+        "capabilities": {"ask": "UNAVAILABLE", "asr": "UNAVAILABLE", "tts": "UNAVAILABLE"},
+        "capabilityRevision": 0, "lastDeviceEvent": None,
+    }
+    for invalid in ("芽" * 256 + "a", "bad\x00"):
+        with closing(connect()) as db, db:
+            db.execute("UPDATE story_pages SET body_text=? WHERE version_id=1 AND page_no=2", (invalid,))
+        assert rejected_assignment(current["accessToken"]) == (422, "DEVICE_CONTENT_UNSUPPORTED")
+
+
+@pytest.mark.parametrize("cause", ["logout", "withdraw", "finish", "invalid-visibility"])
+def test_authoritative_revocation_without_device_requests(client, monkeypatch, cause):
+    issued, token = claim_http(client)
+    if cause == "logout":
+        assert client.delete("/api/v1/auth/sessions/current", headers=guardian_headers()).status_code == 204
+    elif cause == "withdraw":
+        response = client.patch("/api/v1/admin/story-versions/1", headers=guardian_headers(ADMIN), json={"status": "WITHDRAWN"})
+        assert response.status_code == 200, response.text
+    elif cause == "finish":
+        async def local_report_only(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr("app.api.v1.reading_sessions.generate_report", local_report_only)
+        response = client.post("/api/v1/reading-sessions/1/completions", headers=guardian_headers(),
+                               json={"reason": "USER_FINISH", "expectedRevision": 1, "clientEventId": "finish"})
+        assert response.status_code == 200, response.text
+    else:
+        with closing(connect()) as db, db:
+            db.execute("UPDATE story_versions SET status='APPROVED_PRIVATE' WHERE id=1")
+    with closing(connect()) as db:
+        row = db.execute("SELECT status,token_digest,terminal_reason FROM device_pairings WHERE pairing_id=?", (issued["pairingId"],))
+        assert tuple(row.fetchone()) == ("REVOKED", None, "UPSTREAM")
+    if cause in ("withdraw", "invalid-visibility"):
+        response = client.post(PAIRINGS, headers=guardian_headers(RELOGIN), json=issue_body())
+        assert_error(response, 409, "PAIRING_ALREADY_ISSUED")
+        with closing(connect()) as db, db:
+            db.execute("UPDATE story_versions SET status='PUBLISHED' WHERE id=1")
+    assert assert_data(lookup(client, token=RELOGIN), 200)["pairing"]["status"] == "REVOKED"
+    assert rejected_assignment(token["accessToken"]) == (401, "AUTH_REQUIRED")
+
+
+def test_revocation_trigger_rollback_preserves_authoritative_state(client):
+    _, token = claim_http(client)
+    with closing(connect()) as db, pytest.raises(sqlite3.IntegrityError), db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE story_versions SET status='WITHDRAWN' WHERE id=1")
+        assert db.execute("SELECT status FROM device_pairings").fetchone()[0] == "REVOKED"
+        db.execute("INSERT INTO storybooks(id,source_type,created_at) VALUES(1,'LIBRARY',1)")
+    with closing(connect()) as db:
+        assert db.execute("SELECT status FROM story_versions").fetchone()[0] == "PUBLISHED"
+    assert assignment(token["accessToken"])["readingSessionId"] == 1
+
+
+@pytest.mark.parametrize("delete_profile", [False, True], ids=["delete-session", "delete-profile"])
+def test_web_deletion_cleans_device_rows_and_preserves_other_family(client, delete_profile):
+    first, token = claim_http(client)
+    other = assert_data(client.post(PAIRINGS, headers=guardian_headers(OTHER),
+                                   json=issue_body(session=2, device="installation-002")), 201)
+    with closing(connect()) as db, db:
+        generation, = db.execute("SELECT generation FROM device_pairings WHERE pairing_id=?", (first["pairingId"],)).fetchone()
+        add_event_receipt(db, first["pairingId"], 3, key="first", generation=generation)
+    route = "/api/v1/child-profiles/1" if delete_profile else "/api/v1/reading-sessions/1"
+    assert client.delete(route, headers=guardian_headers()).status_code == 204
+    with closing(connect()) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("SELECT pairing_id FROM device_pairings").fetchone()[0] == other["pairingId"]
+        assert db.execute("SELECT pairing_id FROM device_pairing_issue_receipts").fetchone()[0] == other["pairingId"]
+        assert db.execute("SELECT COUNT(*) FROM device_event_receipts").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM device_event_origins").fetchone()[0] == 0
+        assert (db.execute("SELECT 1 FROM child_profiles WHERE id=1").fetchone() is None) is delete_profile
+    assert_error(lookup(client), 404, "RESOURCE_NOT_FOUND")
+    assert rejected_assignment(token["accessToken"]) == (401, "AUTH_REQUIRED")
+
+
+def test_claim_write_failure_rolls_back_consumption(client):
+    issued = issue_http(client)
+    with closing(connect()) as db, db:
+        db.execute("""CREATE TRIGGER test_abort_claim BEFORE UPDATE OF status ON device_pairings
+            WHEN NEW.status='ACTIVE' BEGIN SELECT RAISE(ABORT,'test fault'); END""")
+    response = client.post(CLAIM, json=claim_body(issued["pairingCode"]))
+    assert_error(response, 503, "DEPENDENCY_UNAVAILABLE")
+    with closing(connect()) as db, db:
+        row = db.execute("SELECT status,code_digest,token_digest FROM device_pairings").fetchone()
+        assert row[0] == "PENDING" and row[1] and row[2] is None
+        assert db.execute("SELECT COUNT(*) FROM device_pairing_rate_events").fetchone()[0] == 2
+        db.execute("DROP TRIGGER test_abort_claim")
+    assert_data(client.post(CLAIM, json=claim_body(issued["pairingCode"])), 201)
+
+
+def test_isolated_endpoints_fail_closed_if_keys_unavailable(client, monkeypatch):
+    monkeypatch.delenv(KEY_NAMES[0])
+    assert_error(lookup(client), 503, "DEPENDENCY_UNAVAILABLE", retryable=True)
+    assert_error(client.post(PAIRINGS, headers=guardian_headers(), json=issue_body()), 503, "DEPENDENCY_UNAVAILABLE")
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM device_pairings").fetchone()[0] == 0
+
+
+def test_web_progress_updates_assignment_without_web_event_receipt(client):
+    _, token = claim_http(client)
+    first = assignment(token["accessToken"])
+    assert first["page"] == {"text": "current-page-text", "imageRef": None, "defaultNextPageNumber": 2}
+    response = client.post("/api/v1/reading-sessions/1/events", headers=guardian_headers(), json={
+        "eventType": "PAGE_CHANGED", "pageNumber": 2, "expectedRevision": 1, "clientEventId": "web-next",
+    })
+    assert response.status_code == 201, response.text
+    second = assignment(token["accessToken"])
+    assert (second["currentPage"], second["revision"], second["lastDeviceEvent"]) == (2, 2, None)
+    assert second["page"] == {"text": "other-page-text", "imageRef": None, "defaultNextPageNumber": None}
+
+
+@pytest.mark.parametrize("invalid_fk", [False, True], ids=["upgrade-a1", "rollback-on-foreign-key-check"])
+def test_a2_incremental_migration_preserves_existing_a1_data(database, invalid_fk):
+    issued = call_pairing(issue_pairing, guardian=1, auth_session=1, body=issue_body(), now=database)
+    token = call_pairing(claim_pairing, body=claim_body(issued["pairingCode"]), source="test-peer", now=database)
+    with closing(connect()) as db:
+        with db:
+            triggers = [row[0] for row in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'device_a2_*'"
+            )]
+            for trigger in triggers:
+                assert trigger.isidentifier()
+                db.execute(f"DROP TRIGGER {trigger}")
+            db.execute("DROP TABLE device_pairing_rate_events")
+        if invalid_fk:
+            db.execute("PRAGMA foreign_keys=OFF")
+            with db:
+                db.execute("INSERT INTO storybooks(id,source_type,owner_guardian_id,created_at) VALUES(2,'ORIGINAL',999,1)")
+            db.execute("PRAGMA foreign_keys=ON")
+            with pytest.raises(sqlite3.IntegrityError):
+                migrate_devices(db)
+            assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='device_pairing_rate_events'").fetchone() is None
+            assert db.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'device_a2_*'").fetchone() is None
+            with db:
+                db.execute("DELETE FROM storybooks WHERE id=2")
+        migrate_devices(db)
+        migrate_devices(db)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='device_pairing_rate_events'").fetchone()
+        assert db.execute("SELECT COUNT(*) FROM reading_sessions").fetchone()[0] == 2
+        assert db.execute("SELECT status FROM device_pairings").fetchone()[0] == "ACTIVE"
+        with db:
+            db.execute("UPDATE story_versions SET status='WITHDRAWN' WHERE id=1")
+        assert db.execute("SELECT status FROM device_pairings").fetchone()[0] == "REVOKED"
+    assert rejected_assignment(token["accessToken"]) == (401, "AUTH_REQUIRED")
+
+
+def test_guardian_deletion_replays_from_backup_before_device_migration(client, tmp_path, monkeypatch):
+    from app.api.v1.auth import password_hash
+    from app.services import guardian_deletion
+
+    _, token = claim_http(client)
+    legacy = tmp_path / "before-devices.sqlite3"
+    with closing(connect()) as db, db:
+        db.execute("UPDATE accounts SET password_hash=? WHERE id=1", (password_hash("synthetic-erase-password"),))
+    with closing(connect()) as db, closing(sqlite3.connect(legacy)) as backup:
+        db.backup(backup)
+        backup.execute("PRAGMA foreign_keys=ON")
+        triggers = [row[0] for row in backup.execute(
+            "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'device_a2_*'"
+        )]
+        for trigger in triggers:
+            assert trigger.isidentifier()
+            backup.execute(f"DROP TRIGGER {trigger}")
+        backup.executescript("""
+            DROP TABLE device_event_receipts;
+            DROP TABLE device_event_origins;
+            DROP TABLE device_pairing_issue_receipts;
+            DROP TABLE device_pairings;
+            DROP TABLE device_auth_state;
+            DROP TABLE device_pairing_rate_events;
+            ALTER TABLE auth_sessions DROP COLUMN authenticated_at;
+        """)
+    journal_dir = tmp_path / "isolated-journal"
+    journal_dir.mkdir()
+    monkeypatch.setenv("ZHIYA_DELETION_LEDGER", str(journal_dir / "erasures.sqlite3"))
+    monkeypatch.setenv("ZHIYA_DELETION_KEY", "ab" * 32)
+    monkeypatch.setenv("ZHIYA_DELETION_LEDGER_ID", guardian_deletion.initialize())
+    response = client.post("/api/v1/auth/account-deletion", headers=guardian_headers(), json={
+        "expectedAccountId": 1, "password": "synthetic-erase-password", "confirmation": "DELETE_MY_FAMILY",
+    })
+    assert response.status_code == 204, response.text
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM device_pairings").fetchone()[0] == 0
+    assert rejected_assignment(token["accessToken"]) == (401, "AUTH_REQUIRED")
+    monkeypatch.setenv("ZHIYA_DB_PATH", str(legacy))
+    assert guardian_deletion.before_serving()
+    with closing(connect()) as db:
+        assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='device_pairings'").fetchone() is None
+        assert [row[0] for row in db.execute("SELECT id FROM reading_sessions")] == [2]
+        assert db.execute("SELECT id FROM accounts WHERE role='GUARDIAN'").fetchone()[0] == 3
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

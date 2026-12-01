@@ -71,7 +71,9 @@ async def read_body(request, expect_json):
     if not expect_json:
         if raw: raise DeviceAuthError(422,'VALIDATION_ERROR')
         return None
-    if request.headers.get('content-type','').split(';',1)[0].strip().lower()!='application/json':
+    media_types = request.headers.getlist('content-type')
+    if (len(media_types) != 1 or ',' in media_types[0]
+            or media_types[0].split(';', 1)[0].strip().lower() != 'application/json'):
         raise DeviceAuthError(422,'VALIDATION_ERROR')
     try:
         doc=json.loads(raw.decode('utf-8'),object_pairs_hook=unique_object,parse_constant=reject_constant)
@@ -124,7 +126,8 @@ def execute(request,operation,body):
                 if operation=='status':
                     data=pairing_status(db,config,guardian=principal.guardian_id,session_id=body,now=now)
                     return success(request,data,200)
-                cancel_pairing(db,config,guardian=principal.guardian_id,pairing_id=body,now=now)
+                cancel_pairing(db, config, guardian=principal.guardian_id, auth_session=principal.auth_session_id,
+                               pairing_id=body, now=now)
                 return success(request,None,204)
             except DeviceAuthError as exc:
                 # Expected denial commits rate counters/failed proof and terminal state.

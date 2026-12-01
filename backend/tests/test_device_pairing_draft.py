@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from app.db.device_migration import migrate_devices
-from app.services.device_auth import DeviceAuthError, DeviceConfig, authenticate_device
+from app.services.device_auth import DeviceAuthError, DeviceConfig
 from app.services.device_pairing import (
     enable_isolated_gate, issue_pairing, claim_pairing, pairing_status, cancel_pairing,
 )
@@ -80,9 +80,9 @@ class PairingDraftTests(unittest.TestCase):
         self.expect(404,'RESOURCE_NOT_FOUND',self.issue,guardian=3,auth_session=3)
         issued=self.issue()
         self.expect(409,'PAIRING_CONFLICT',self.issue,key='another')
-        self.expect(404,'RESOURCE_NOT_FOUND',self.call,cancel_pairing,self.db,CONFIG,guardian=3,pairing_id=issued['pairingId'],now=self.now)
-        self.call(cancel_pairing,self.db,CONFIG,guardian=1,pairing_id=issued['pairingId'],now=self.now)
-        self.call(cancel_pairing,self.db,CONFIG,guardian=1,pairing_id=issued['pairingId'],now=self.now)
+        self.expect(404,'RESOURCE_NOT_FOUND',self.call,cancel_pairing,self.db,CONFIG,guardian=3,auth_session=3,pairing_id=issued['pairingId'],now=self.now)
+        self.call(cancel_pairing,self.db,CONFIG,guardian=1,auth_session=1,pairing_id=issued['pairingId'],now=self.now)
+        self.call(cancel_pairing,self.db,CONFIG,guardian=1,auth_session=1,pairing_id=issued['pairingId'],now=self.now)
         self.expect(404,'RESOURCE_NOT_FOUND',self.claim,issued)
         self.assertNotEqual(self.issue(key='replacement')['pairingId'],issued['pairingId'])
 
@@ -130,8 +130,7 @@ class PairingDraftTests(unittest.TestCase):
         claimed=self.claim(self.issue())
         with self.db:
             self.db.execute('BEGIN')
-            principal=authenticate_device(self.db,CONFIG,authorization=['Bearer '+claimed['accessToken']],cookies=[],required_scope='assignment:read',now_ms=self.now)
-            data=build_assignment(self.db,principal,image_ref=lambda *_:None) # synthetic missing-image fixture only
+            data=build_assignment(self.db, CONFIG, authorization=['Bearer '+claimed['accessToken']], cookies=[], now_ms=self.now)
         self.assertEqual(set(data),{'deviceId','readingSessionId','storybookId','storyVersionId','versionNumber','mode','status','expiresAt','currentPage','revision','page','capabilities','capabilityRevision','lastDeviceEvent'})
         self.assertEqual(data['capabilities'],{'ask':'UNAVAILABLE','asr':'UNAVAILABLE','tts':'UNAVAILABLE'})
         self.assertEqual(data['capabilityRevision'],0)

@@ -122,9 +122,20 @@ def settle(db, now):
     db.execute('DELETE FROM device_pairing_rate_events WHERE occurred_at<=?', (now-WINDOW_MS,))
 
 
+def require_recent_guardian(db, guardian, auth_session, now):
+    session = db.execute("""SELECT a.authenticated_at FROM auth_sessions a
+        JOIN accounts u ON u.id=a.account_id
+        WHERE a.id=? AND a.account_id=? AND a.revoked_at IS NULL AND a.expires_at>? AND u.role='GUARDIAN'""",
+        (auth_session, guardian, now)).fetchone()
+    if session is None:
+        fail(401, 'AUTH_REQUIRED')
+    if not recent_authentication(session[0], now):
+        fail(403, 'REAUTH_REQUIRED')
+
+
 def target(db, guardian, auth_session, session_id, now):
     return db.execute("""SELECT s.id,s.profile_id,s.version_id,s.current_page_no,s.status,s.mode,s.grant_id,
-        a.authenticated_at,a.expires_at,p.body_text
+        a.expires_at,p.body_text
         FROM reading_sessions s
         JOIN child_profiles c ON c.id=s.profile_id AND c.guardian_id=?
         JOIN auth_sessions a ON a.id=? AND a.account_id=c.guardian_id
@@ -153,19 +164,18 @@ def issue_pairing(db, config, *, guardian, auth_session, body, now):
     validate_issue(body)
     rate_limit(db,config,kind='issue',subject=str(guardian),now=now)
     settle(db,now)
-    row = target(db,guardian,auth_session,body['readingSessionId'],now)
-    if row is None:
-        fail(404,'RESOURCE_NOT_FOUND')
-    if not recent_authentication(row[7],now):
-        fail(403,'REAUTH_REQUIRED')
+    require_recent_guardian(db, guardian, auth_session, now)
     digest=hashlib.sha256(json.dumps(body,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     saved=db.execute('SELECT request_digest FROM device_pairing_issue_receipts WHERE guardian_id=? AND client_request_id=?',
                      (guardian,body['clientRequestId'])).fetchone()
     if saved:
         fail(409,'PAIRING_ALREADY_ISSUED' if hmac.compare_digest(saved[0],digest) else 'IDEMPOTENCY_CONFLICT')
+    row = target(db,guardian,auth_session,body['readingSessionId'],now)
+    if row is None:
+        fail(404,'RESOURCE_NOT_FOUND')
     if not eligible(row):
         fail(409,'SESSION_CONFLICT')
-    if not projectable_text(row[9]):
+    if not projectable_text(row[8]):
         fail(422,'DEVICE_CONTENT_UNSUPPORTED')
     if db.execute("SELECT 1 FROM device_pairings WHERE status IN ('PENDING','ACTIVE') AND (session_id=? OR device_id=?)",(row[0],body['deviceId'])).fetchone():
         fail(409,'PAIRING_CONFLICT')
@@ -178,7 +188,7 @@ def issue_pairing(db, config, *, guardian, auth_session, body, now):
         fail(503,'DEPENDENCY_UNAVAILABLE')
     pid=secrets.token_urlsafe(24)
     generation=secrets.token_urlsafe(24)
-    expires=min(now+120000,row[8])
+    expires=min(now+120000,row[7])
     db.execute("""INSERT INTO device_pairings(pairing_id,generation,guardian_id,issued_by_session_id,profile_id,session_id,version_id,
         device_id,commitment,code_digest,status,auth_epoch,created_at,code_expires_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?)""",
@@ -211,11 +221,11 @@ def claim_pairing(db,config,*,body,source,now):
             db.execute('UPDATE device_pairings SET failed_attempts=failed_attempts+1 WHERE pairing_id=?',(row[0],))
         fail(404,'RESOURCE_NOT_FOUND')
     t=target(db,row[3],row[4],row[5],now)
-    if not eligible(t) or t[1]!=row[6] or t[2]!=row[7] or not projectable_text(t[9]):
+    if not eligible(t) or t[1]!=row[6] or t[2]!=row[7] or not projectable_text(t[8]):
         revoke_pairings(db,field='pairing_id',value=row[0],now_ms=now)
         fail(404,'RESOURCE_NOT_FOUND')
     token=secrets.token_urlsafe(32)
-    expires=min(now+900000,t[8])
+    expires=min(now+900000,t[7])
     updated=db.execute("""UPDATE device_pairings SET status='ACTIVE',code_digest=NULL,token_digest=?,claimed_at=?,token_expires_at=?
         WHERE pairing_id=? AND status='PENDING' AND auth_epoch=?""",(device_token_digest(config,token),now,expires,row[0],epoch)).rowcount
     if updated!=1:
@@ -235,11 +245,13 @@ def pairing_status(db,config,*,guardian,session_id,now):
     return {'pairing':None if row is None else {'pairingId':row[0],'status':row[1],'expiresAt':utc(row[2])}}
 
 
-def cancel_pairing(db,config,*,guardian,pairing_id,now):
+def cancel_pairing(db, config, *, guardian, auth_session, pairing_id, now):
     gate(db,config)
     if not valid_string(pairing_id,IDENT):
         fail(422,'VALIDATION_ERROR')
     settle(db,now)
     if not db.execute('SELECT 1 FROM device_pairings WHERE pairing_id=? AND guardian_id=?',(pairing_id,guardian)).fetchone():
         fail(404,'RESOURCE_NOT_FOUND')
+    # Use the current guardian's session, which may differ from the issuing session.
+    require_recent_guardian(db, guardian, auth_session, now)
     revoke_pairings(db,field='pairing_id',value=pairing_id,now_ms=now,reason='CANCELLED')
