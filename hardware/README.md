@@ -20,6 +20,8 @@
 
 ## 目录与构建
 
+H06 离线绘本模式通过 `-D ZHIYA_H06=ON` 开启。默认构建保留 H02 检查界面。参见 [H06 设计](docs/h06-reader-design.md) 与 [构建和实板验收](docs/h06-bringup.md)。
+
 | 路径 | 用途 |
 | --- | --- |
 | `firmware/CMakeLists.txt` | ESP-IDF 工程入口，校验目标及版本 |
@@ -50,6 +52,8 @@ idf.py build
 ESP-IDF 分区表位于 `0x8000`。NVS 从 `0x9000` 开始，占 24 KiB，供后续小型配置。PHY 数据预留 `0xF000–0xFFFF`（4 KiB）。工厂应用从 `0x10000` 开始，占 4 MiB。其余从 `0x410000` 到 16 MiB Flash 末尾的空间保留，待 OTA 和离线资源方案确定后再分配。
 
 ## 任务状态与项目边界
+
+H06/H07 核心实板验收与 H08 已完成的 HTTP、入网及栈修复结果见 [阶段性实板验收报告](docs/hardware-board-acceptance.md)。
 
 - H00 已提交[硬件设计变更申请](docs/h00-hardware-change-request.md)和[接口决策登记](docs/h00-interface-decisions.md)供团队评审，涵盖选型风险、验收条件和后端依赖。
 
