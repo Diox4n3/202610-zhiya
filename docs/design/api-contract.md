@@ -39,6 +39,8 @@
 | API-023 | POST /api/v1/voice/syntheses | 本人家长或绑定会话儿童 |
 | API-024 | GET /api/v1/media/{resource_key} | 有效会话且拥有资源访问权；内容管理员可核对资料库草稿、待审核和已发布版本的内页图 |
 | API-025 | POST /api/v1/story-generations | 已认证家长 |
+| API-025a | GET /api/v1/story-generations | 已认证家长，仅返回自己名下的原创版本 |
+| API-025b | GET /api/v1/story-generations/{version_id} | 已认证家长，恢复本人待审核原创草稿 |
 | API-026 | POST /api/v1/story-versions/{version_id}/approvals | 已认证家长且草稿归本人 |
 | API-027 | POST /api/v1/admin/storybooks | 内容管理员 |
 | API-028 | PATCH /api/v1/admin/story-versions/{version_id} | 内容管理员 |
@@ -66,13 +68,23 @@
 | API-008 绘本列表 | 可选查询 `ageBand`、`topic`、`scope=mine`、`page`、`pageSize`。页码默认 1，每页默认 20、最多 50 | 200，`items` 为绘本版本对象数组，附 `page`、`pageSize` |
 | API-009 绘本详情 | 路径 `version_id`，无请求体 | 200，绘本版本对象 |
 | API-011 创建共读会话 | `childProfileId`、`storyVersionId`、`mode=PARENT_CHILD` 必填。续写切换参数见下文 | 201，普通会话为 `CREATED`、`revision=0`，切换后的会话为 `IN_PROGRESS`、`revision=1` |
-| API-012 会话列表 | 可选 `page`、`pageSize`，规则同 API-008 | 200，`items` 为会话对象数组，附 `page`、`pageSize` |
+| API-012 会话列表 | 可选 `page`、`pageSize`，规则同 API-008 | 200，`items` 为会话对象数组，按创建时间倒序，附 `page`、`pageSize`。列表项包含 UTC ISO 8601 时间 `createdAt`、`startedAt`、`endedAt`，未开始或未结束的对应字段为 `null` |
 | API-013 读取或恢复会话 | 路径 `session_id`。可选查询 `view` 默认为 `reading`。家长可选 `deletion-status` 核对删除结果 | 默认返回 200 及 `session`、`events`、`report`，未生成小结时 `report=null`。删除核对返回 200 及布尔值 `data.exists`，响应带 `Cache-Control: no-store` |
 | API-015 开始与翻页 | 路径 `session_id`。必填 `eventType=STARTED/PAGE_CHANGED`、`pageNumber`、`expectedRevision`、`clientEventId`（1～64 字符） | 首次 201，`interactionEventId`、更新后的 `revision`。同键成功重放 200 |
 | API-019 结束 | 路径 `session_id`。必填 `reason=USER_FINISH`、`expectedRevision`、`clientEventId`（1～64 字符） | 首次和成功重放均为 200，`session`、`report` |
 | API-024 媒体 | 路径 `resource_key`，可选查询参数 `variant=thumbnail` 或 `variant=reading`，无请求体 | 200，资源二进制及实际 `Content-Type` |
 
 API-013 的 `view=deletion-status` 按 API-014 的家长归属规则查询。本人名下仍存在的记录返回 `exists=true`，包括绘本已撤回的记录。记录已删除或不属于当前家长时统一返回 `exists=false`。该视图仅返回布尔值。未认证请求返回 401，有效儿童凭证返回 403。普通会话读取继续按版本可见范围返回内容。
+
+### 儿童档案的芽芽智能共读授权
+
+`GET /api/v1/child-profiles/{profile_id}/yaya-consent` 查询当前授权。对同一路径，`PUT` 接收 `{"confirmed":true,"noticeVersion":"yaya-parent-v2"}`，按服务端时间授予 30 天许可。对旧客户端主动提交的有效确认，服务端仍可补记旧许可缺失的元数据并保留原到期时间。再次提交相同确认返回原记录。过期后家长可重新确认。旧版告知提交返回 409 `CONSENT_NOTICE_CHANGED`。 `DELETE` 撤回许可，可重复执行。
+
+三个接口仅允许已登录的本人家长访问。未登录返回 401，儿童或管理员返回 403，访问其他家长的档案与不存在的档案均返回 404。写请求使用 `X-CSRF-Token`。成功响应均为 200，使用 `Cache-Control: private, no-store`，`data` 包含 `status`（`NOT_GRANTED`、`ACTIVE`、`EXPIRED`、`REVIEW_REQUIRED`）、`grantedAt` 和 `expiresAt`（Unix 毫秒或 null）、`grantedNoticeVersion`（登记时的版本或 null）、当前 `noticeVersion`、`durationDays` 与 `deploymentEligible`。
+
+`ACTIVE` 要求同意时间、当前告知版本、有效到期时间和授权代次均通过服务端检查。已有记录、尚不能判定为过期且元数据不齐时，返回 `REVIEW_REQUIRED`，可用的原到期时间继续展示，`grantedAt` 返回 null。家长端请引导联系管理员，继续提供撤回入口。授权代次及内部检查原因仅供服务端使用。
+
+`deploymentEligible` 仅表示部署准入。对于已认证家长名下的档案，`off` 返回 false，`allowlist` 仅在监护人和档案组合均符合部署名单时返回 true，经全局批准的 `default` 返回 true。该字段独立于授权状态，新建档案在 `default` 下仍从 `NOT_GRANTED` 开始。授权状态与部署条件同时满足时，后续符合绘本、预算和安全条件的 2.0 亲子共读请求才可出站。撤回、过期不改变已经绑定的会话版本。本许可仅覆盖芽芽 2.0 亲子共读文本调用。费用预留与逐档案许可复核在同一写事务完成。撤回先于预留提交或复核时已到期，返回 `PROFILE_CONSENT_REQUIRED`，无费用预留和模型调用。已经获准的请求可能继续完成，旧版共读沿用原有设置。
 
 ### DCL-005 封面与媒体
 
@@ -137,9 +149,20 @@ API-017 的“已理解／未理解”围绕当前页最近实际展示的问题
 
 亲子共读时，只有本人家长的 API-013 在 `ANSWER` 事件上返回作答原文、已保存的芽芽回应 `replyText` 和有追问时的 `followupQuestion`，并使用 `private, no-store`。旧回答可省略 `replyText`；从旧记录恢复的追问须与已保存回应的后缀一致。API-015 先保存答案和规则回应。有有效问题时，文本模型可根据年龄、当页正文、已读前文、已审核知识、正文线索及本地提取的动作顺序、否定范围、因果依据等受控信号选择适龄回应。只有当页正文支持的细节可作为事实引用，作答原文留在服务端。共读回应发送给模型的正文与知识条目也会经过敏感内容检查。API-017 结合当前正文、最近三个实际读过的前文页面、当前问题和反馈。家长共读仅把当前次 `STARTED`、`PAGE_CHANGED` 或 `BRANCH_CHOSEN` 到达之后保存的题目作为当前问题。当前问题是该次到达后最后一条实际提出的 QUESTION、理解反馈 FEEDBACK 或 ANSWER 附带的追问；没有新追问的 ANSWER 不会替换当前问题。提交理解反馈时，只查找当前问题之后保存的本次到达最新回答。生成追问的 ANSWER 事件内作答对应上一道问题，不能当作新追问的回答。旧题与旧追问可回看，但不会被新一次到达自动选中。百炼视觉模型可额外参考当前授权插画的缩图，围绕可见角色、位置、颜色、动作或数量提问。缺图或模型仅支持文本时使用已有文本引导。家长提交理解反馈时，只将与原文匹配的线索发送给模型。模型可提出联系前文与当前页的问题，两处引文分别来自实际已读前文和当页正文。儿童自主阅读沿用经过核验的固定作答选项。
 
-API-016 接收家长已确认的本页问题 `inputText`（1～200 字符）。儿童凭证可以提交“这一页发生了什么？”或“故事里有谁？”，其他文本返回 422。新问题携带当前页码、修订号与事件键。亲子共读的回答可以使用相关正文句子，或由支持视觉的百炼模型识别当前授权插画中的可见细节。服务端在模型调用前及结果入库前核对会话，成功提交一条 `ASK` 并递增修订号。API-013 读回该回答的文字、策略、事件编号及修订号。API-023 以本次到达当前页后保存的 `interactionEventId` 合成已保存的可播放回答。自由提问在模型调用前做敏感输入检查；命中后返回家长接管提示，不向模型发送、不记录被拦截的提问原文，也不提供回答音频。
+API-016 接收家长已确认的本页问题 `inputText`（1～200 字符）。儿童凭证可以提交“这一页发生了什么？”或“故事里有谁？”，其他文本返回 422。新问题携带当前页码、修订号与事件键。亲子共读的回答可以使用相关正文句子，或由支持视觉的百炼模型识别当前授权插画中的可见细节。服务端在模型调用前及结果入库前核对会话，成功提交一条 `ASK` 并递增修订号。API-013 读回该回答的文字、策略、事件编号及修订号。本人家长的 API-013 还可读回核验通过且未脱敏拦截的芽芽 2.0 提问原文，以便恢复对话气泡。儿童凭证和旧版 ASK 保持原投影。API-023 以本次到达当前页后保存的 `interactionEventId` 合成已保存的可播放回答。自由提问在模型调用前做敏感输入检查；命中后返回家长接管提示，不向模型发送、不记录被拦截的提问原文，也不提供回答音频。
 
 API-015 在同一写事务内重新计算允许的选项。儿童的 `ANSWER.inputText` 去除两端空白后须精确匹配其中一项，超出范围返回 `422 VALIDATION_ERROR`。家长在亲子共读时可提交 1～200 字符的文本。成功时随事件和新修订号返回 `data.replyText`，有追问时另返回 `data.followupQuestion`。为兼容旧客户端，`data.replyText` 保留追问后缀；使用独立字段显示追问的客户端可去除同一后缀。模型在事务外运行，回答生成的总时限为 5 秒。执行记录从占位起保留 25 秒的处理窗口。处理期间同键返回 `409 REQUEST_IN_PROGRESS`。新追问落库时，会话修订号随追问一起推进，最终回答回执返回该新修订号，旧快照提交理解反馈会收到 `409 SESSION_CONFLICT`。没有新追问时不额外推进修订号。模型失败、页面修订已推进或执行超时后，最终回应沿用已保存的规则文本。完成后同键重放返回相同回应和可选追问。同一会话、同一绘本版本、同一页每次到达最多保存两条不同的芽芽主动追问；翻页或经分支回到同一页时，本次到达的追问重新计数。模型返回追问编号 0 或降级为规则回应时不保存主动追问。同键重放不增加计数。跳转剧情分支使用 API-018。
+
+
+### 芽芽 2.0 会话迁移期间的可选回执
+
+服务端在 API-011 创建会话及续读新建会话时固定 Agent 版本。读取既有会话、请求重放和模式设置更新均延用会话初始归属。家长的 API-015 作答、API-016 提问和 API-013 对应历史事件可带 `agentReceipt`。该对象包含 `version`（`"2.0"`）、`action`、`state`、`decision`、`reason`（无分类时为 null）。儿童和旧版历史可省略字段。脱敏或拦截时回执可含 `inputRedacted: true`，原始输入不落库。内容安全拦截保留安全文案。供应商草稿、请求键和费用数据均属服务端数据。
+
+`action` 可为 `RESPOND`、`ASK_FOLLOWUP`、`LISTEN`、`PAUSE`、`CLOSE_TOPIC` 或 `HANDOFF`。状态取 `CONTINUE`、`LISTEN`、`PAUSE` 或 `END_TOPIC`。`decision=REPLY_ONLY` 表示正文有效且追问已移除。`decision=FALLBACK` 表示使用安全回退。2.0 的 API-016 以相同的 `strategyType` 与 `agentReceipt.reason` 表示 `API_TIMEOUT`、`API_CONNECTION_ERROR`、`API_HTTP_ERROR`、`MODEL_OUTPUT_INVALID`、`QUESTION_FORMAT`、`BUDGET_LIMIT`（全站日预算）、`GUARDIAN_CALL_LIMIT`（账号日次数）、`SESSION_CALL_LIMIT`（会话日次数）、`AGENT_BUSY`（并发）、`CONTEXT_LIMIT`（输入上下文上限）、`CLIENT_DISCONNECTED`、`DEPENDENCY_UNAVAILABLE` 或 `SAFETY_BLOCK`。出站前检查另有 `GUARDIAN_NOT_ENROLLED`、`PROFILE_NOT_AUTHORIZED`、`PROFILE_CONSENT_REQUIRED`、`BOOK_EVIDENCE_UNAVAILABLE`、`MODEL_GATEWAY_UNAVAILABLE` 和 `BUDGET_LEDGER_UNAVAILABLE`，按首个阻断项返回。`BOOK_SOURCE_NOT_ALLOWED` 表示该绘本来源仅支持本地回应。`BUDGET_LIMIT` 继续表示额度用尽。2.0 的 API-017 提供本地题目和原契约的固定儿童选项，访问限制、修订号、播放和幂等行为沿用现有规则。详见 [发布与回滚](../production-readiness/deployment-and-rollback.md)。
+
+已绑定 2.0 的家长共读会话沿用 API-011、API-015 和 API-016 的会话访问规则。获准的馆藏会话可以在线回应。本人已审核原创、其退役版本和续写可继续本地共读；档案的通用授权不覆盖私人正文出站。馆藏可使用正文指纹匹配的结构化书证。原创及续写书证为当前绑定版本的正文句子。续写只继承该版本内按已读路线复制的前缀，儿童对话仍限定在本次会话、当前访页和同一次授权。
+
+Agent 2.0 的模型总时限使用 `YAYA_AGENT2_MODEL_TIMEOUT_SECONDS`，默认 8 秒，允许大于 0 且不超过 20 秒。上文 5 秒回应规则适用于旧版。模型超时时，API-015/016 保存 `FALLBACK / API_TIMEOUT` 并返回已确认的事件回执。重新发送同一幂等键只会查询或重放原结果。只有用户确认要再试且该超时事件仍是当前操作时，桌面端与移动端才会使用当前修订号和新键提交一次。网络超时或结果未知时，客户端先核对原请求。已收到的供应商请求 ID 保留在服务端基于请求 ID 的结构化日志中，缺少 usage 时按原规则保留保守费用预留。
 
 ## 本期有限续写范围
 
@@ -157,6 +180,16 @@ API-008/009 返回已授权的续写版本时，儿童可以读取页面和已�
 API-025 默认选择覆盖整个请求年龄段的授权模板，按新增页数配图，可提供相同数量插画的模板优先匹配主题。使用自定义媒体目录时，续写遇到模板不足或单张文件暂不可读，对应新增页的 `imageRef` 返回 null，其余可用插画保留。生成时固定图片内容，API-025 新草稿的 `coverRef` 指向第一张可用的内页资源键，无可用图片时为 null。家长可通过 API-024 预览本人待审核原创草稿的封面和内页，API-026 批准时沿用固定图片。续写草稿的封面可能引用已冻结的前文图，批准后返回目标版本的资源键。旧草稿首次预览某页时固定该页插画，批准时核对整本并固定其余页。若生成时已返回资源键的插画暂时缺失，该页预览和整本批准返回可重试的 503，其他可用页仍可预览。素材恢复后可重试原操作。成功生成请求的同键重放也会检查目标版本，已撤回时返回 404 `RESOURCE_NOT_FOUND`。
 
 已确认的 FR-19 可选扩展见 [DCL-033](../standards/design-change-log.md)。家长可在 API-025 提交可选布尔字段 `generateIllustrations: true`，为新增正文逐页生成 AI 插画。省略或传 false 时使用授权模板，同键摘要与历史模板请求保持兼容。续写前文的配图始终沿用已冻结的内容。
+
+创作工坊可通过 `GET /api/v1/health?includeIllustration=true` 读取 `data.illustration.status`。`AVAILABLE` 表示配置校验通过，已知的 Qwen 生图型号通过 `model` 返回。配置缺失或无效时返回 `NOT_CONFIGURED`。能力查询只读取配置，不调用供应商，响应禁用缓存。
+
+API-025 成功时在 `data.illustration` 记录新增页配图结果。`TEMPLATE` 表示使用默认模板，`AI_GENERATED` 表示 AI 插画成功。`FALLBACK` 的 `reason` 为 `NOT_CONFIGURED`、`PROVIDER_UNAVAILABLE` 或 `CAST_MISMATCH`。`CAST_MISMATCH` 表示角色档案重复、明确的物种冲突，或多角色场景与当页名单不一致。降级保留通过检查的正文和已冻结的续写前文，新增页使用授权模板，草稿继续进入家长审核。同键重放返回原结果，不再次调用供应商。历史请求的回执可能没有这一字段。
+
+创作工坊的新绘本共用 API-025。省略 `creationMode` 或传 `QUICK` 时仍须提供 `topic`、`characters` 和 `scene`。传 `FREE` 时须提供去除首尾空白后 1～200 字符的 `creativeBrief`，可省略这三项。两种模式均可提交 `tone`（温暖、幽默、奇幻、冒险、宁静）和 `length`（`SHORT`、`STANDARD`）。短篇为单线 4 页或有分支 5 页，标准篇为 6 页。省略 `length` 沿用原页数规则。新增素材进入模型的用户上下文，与系统指令分开，参与输入检查和请求摘要。原续写请求沿用原规格和前文快照。
+
+API-025a 支持 `page`（默认 1）及可选 `status`（`DRAFT`、`PENDING_REVIEW`、`APPROVED_PRIVATE`）。家长端显示全部、待审核和已完成。兼容已有 `DRAFT` 查询及历史版本，列表中的历史 `DRAFT` 表示未送审版本。生成执行状态 `RUNNING`、`UNKNOWN` 等由原请求恢复机制处理。按创建时间及版本 ID 倒序返回 `data.items`、`data.page` 和 `data.hasMore`，每页 12 项。列表项包含绘本 ID、版本 ID、版本号、标题、状态、适读年龄及可选的受控缩略图引用 `coverRef`。该引用使用 API-024 并沿用其权限和媒体校验，图片不可用时展示缺省封面。草稿正文仍由原审核流程控制。儿童模式与其他家长均不可读取该家长的草稿。
+
+API-025 在文本模型调用前检查故事素材，在保存草稿和调用生图服务前检查模型生成的标题、正文、剧情选项、插画描述和角色设定。两处使用同一套规则检查敏感内容、邮箱和手机号码。命中时返回 422，响应不包含命中的内容。家长从列表继续审核时，API-025b 复核归属、待审核状态与审核条件，返回正文、受控配图引用、全部分支、检查结果及已有续写快照。其他家长、已批准版本或源版本已撤回的草稿均返回 404。API-025b 恢复和 API-026 批准前均按当前规则复核标题、正文与分支选项，历史草稿命中联系方式时返回 422。家长重设续写条件时重新读取源会话；确认当前已读前缀后再次提交，使用最新 revision。
 
 启用 AI 插画时，文本模型在同一请求中为每个新增页提供一条独立的画面描述。服务端校验描述数量和内容后，将对应描述与所选主题、场景、故事模型明确声明的当页出场角色及共享外观合成单场景提示。角色标签供文本模型确定故事设定，“家人”按具体亲属处理。生图只使用当页明确出场的角色。书名、正文和完整角色标签均不传给生图模型。服务端验证并固定生成图片，使用 API-024 的受控资源键返回。AI 插画页另有 `imageSource: "AI_GENERATED"`。图片必须和正文一起经本人家长审核，批准时沿用草稿图片。生图预算为 45 秒，整次请求占位 115 秒，未配置或生成失败返回可重试的 503。失败时不创建草稿，已开始执行的原请求键只重放结果。服务端不会自动重发生图请求。
 
@@ -202,7 +235,8 @@ API-030创建806/v1(APPROVED)，API-031以806为来源修订得到807/v2(APPROVE
 - 候选 `GET /api/v1/voice/options`，接口编号待团队分配，仅已认证家长。服务端使用当前模型的 `get_speech_options(model)`，按既有 `data` / `requestId` 包装返回；不调用付费服务。`data.voices` 为 `{voiceId, displayName, description, category, languages, dialects, scenarios}` 数组，`data.speechRates` 为支持的语速枚举数组，`data.defaultSpeechRate` 为 `NORMAL`。旧模型不再提供可选项；未配置合成时业务层应返回不可用状态，不能把静态目录当作服务可用证明。
 - API-006 候选新增 `speechPreferences` 对象，例如 `{"speechPreferences":{"voiceId":"wenhuaiqing_v3.1","speechRate":"SLOW"}}`；API-004 返回同结构。只允许本人家长修改，沿用安全 Cookie、写入防跨站请求与归属校验；他人档案按既有不可见规则返回 404，儿童授权不能写设置。省略整个对象表示不改；提供时两个字段均必填，null、未知字段、未知/跨模型声线和无效语速返回 422，整次修改不部分落库。
 - `speechRate` 为 `SLOW` / `NORMAL` / `FAST`，含义是模型合成语速；`voiceId` 是受支持声线的供应商原值，按第三方命名例外保留。前端中文标签由界面映射，不向家长展示底层枚举。
-- API-023 沿用已授权事件或页面。页面朗读可设 `preload: true`，仅限已确认的本次当前页，当页的提问或作答写入不使已准备的音频失效。已保存的 `ASK` 回答也可在本次访问当前页期间播放。翻页、退出授权或绘本撤回后仍重新校验。录音继续要求当前修订号。
+- API-023 的事件源可附加布尔字段 `readReply: true`，用于朗读当前修订中已保存的芽芽 2.0 亲子共读回应（仅 `ANSWER` 的 `RESPOND`、`ASK_FOLLOWUP`）。朗读内容取自服务端 `replyText`，包括已保存的追问。缺省时继续使用事件原有的 `outputText`；页面源不能携带该字段。
+- API-023 沿用已授权事件或页面。页面朗读可设 `preload: true`，仅限已确认的本次当前页，当页的提问或作答写入不使已准备的音频失效。桌面和移动读页从本次会话首次主动播放页面朗读起预加载后续页。已保存的 `ASK` 回答也可在本次访问当前页期间播放。翻页、退出授权或绘本撤回后仍重新校验。录音继续要求当前修订号。
 - 档案持久化候选为 `child_profiles.voice_id`、`child_profiles.speech_rate`，与上述字段一一映射；约束、默认值和存量迁移由业务后端随数据库设计评审实现。本轮无建列或迁移。新模型默认温怀清 / NORMAL；已有不支持的偏好须明确迁移或提示重选，不能悄悄替换声线。
 
 DCL-014（2026-11-11）目录元数据草案：category 取 MULTILINGUAL_DIALECT（多语种与方言）、CHINESE（精品中文）、ENGLISH（精品英文）、OTHER_SYSTEM（其他系统声线）、OTHER_LANGUAGE（其他语言），旧模型兼容项为 LEGACY。languages、dialects、scenarios 均是显示用中文字符串数组，不是供应商请求参数或适龄认证；空数组表示官方未明确，不代表支持所有语言。displayName 不保证唯一（不同语言可同名），选择、保存和列表键必须使用精确 voiceId，保留其大小写。新增信息只用于目录展示，档案仍只保存 voiceId / speechRate，不增加数据库列。
