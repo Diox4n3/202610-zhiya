@@ -1,6 +1,6 @@
 # H08 Windows 构建与验收
 
-事件栈修复版的实板状态为 **NOT_TESTED**（ESP32 Wi-Fi、TLS、触摸并发与运行期内存）。正式设备服务为 **BLOCKED_BY_BACKEND**。测试限自有或获准的私有 2.4 GHz 局域网和本地 DEMO 数据。
+事件栈修复版的 Wi-Fi、DHCP、SNTP、主动重连及 HTTP 核心验证为 **PASS**。HTTPS 与非主动断网恢复为 **NOT_TESTED**。正式设备服务为 **BLOCKED_BY_BACKEND**。测试限自有或获准的私有 2.4 GHz 局域网和本地 DEMO 数据。
 
 ## 构建
 
@@ -28,6 +28,10 @@ if ($LASTEXITCODE -ne 0) { throw 'H08 构建失败' }
 | H08 本地 CA 诊断 | 0 | 1,265,008 B | `D:\zhiya-hardware-workspace\temp\h08-pr99-r2-mwyyfhth\h08\build` |
 
 两个镜像通过 esptool 校验，分区表二进制相同。H08 应用分区剩余约 70%。实际堆余量受 Wi-Fi、TLS、LCD 与任务分配影响，待实板记录。Windows 工具链的构建并发可用 `$env:IDF_PY_BUILD_JOBS='4'` 设置。
+
+## 已完成的实板验收
+
+修复提交 `2e4bb9f` 两次入网、SNTP 和主动重连正常，两次 `sys_evt_stack_low_water` 均为 1600 B。第一次连接、离开和第二次连接的内部堆为 102,887 B、142,791 B 和 102,871 B，无再次溢出或异常重启。HTTP 书架和详情均返回 200，认证异常返回 401 `AUTH_REQUIRED`，三次请求均只尝试一次。各请求后 PSRAM 回到 7,616,520 B。以上为负责人提供的实板串口摘录，详见 [阶段性实板验收报告](https://github.com/MumLauds/202610-zhiya/blob/f1a8d60ad36d57df429640a9f2f6aa622260a2a4/hardware/docs/hardware-board-acceptance.md)。
 
 ## sys_evt 栈溢出复测
 
@@ -110,12 +114,12 @@ start https://PC_IP:8766 SESSION_ID 0 h08-start-check H08_REQUEST_IN_PROGRESS
 
 | 检查 | 预期证据 | 状态 |
 | --- | --- | --- |
-| 2.4 GHz、密码错误、AP 消失、DHCP 超时 | `status` 的状态、IP、RSSI、原因和重试次数 | NOT_TESTED |
-| HTTP Mock 书架与详情 | HTTP 200、request ID、条目和首版本，保留触摸响应 | NOT_TESTED |
+| 2.4 GHz、密码错误、AP 消失、DHCP 超时 | `status` 的状态、IP、RSSI、原因和重试次数 | 入网、DHCP、SNTP PASS。其余专项 NOT_TESTED |
+| HTTP Mock 书架与详情 | HTTP 200、request ID、条目和首版本，保留触摸响应 | PASS |
 | 可信 HTTPS 与负例 | 同步时钟、成功 HTTP 200；错误 CA、主机名、过期证书和不同步时间均拒绝 | NOT_TESTED |
-| 错误码、超时、取消 | 观察状态、原始起因、耗时、尝试次数及结果未知 | NOT_TESTED |
-| 断网恢复、停止与重入 | 关闭并恢复测试 AP，确认退避与重新取得 IP。连续失败最多 4 次重连。活动请求时执行 `leave`，确认停止后可再次 `join`。 | NOT_TESTED |
-| 内存和触摸 | 记录请求前后 PSRAM/internal/DMA free/min/largest、栈余量及触摸响应。建议 20 次混合请求、10 次断网恢复。 | NOT_TESTED |
+| 错误码、超时、取消 | 观察状态、原始起因、耗时、尝试次数及结果未知 | HTTP 401 PASS。超时及取消 NOT_TESTED |
+| 断网恢复、停止与重入 | 关闭并恢复测试 AP，确认退避与重新取得 IP。连续失败最多 4 次重连。活动请求时执行 `leave`，确认停止后可再次 `join`。 | leave 后重新 join PASS。AP 消失 NOT_TESTED |
+| 内存和触摸 | 记录请求前后 PSRAM/internal/DMA free/min/largest、栈余量及触摸响应。轻量化验收记录本轮实际次数。 | 短程 HTTP 堆及栈采样 PASS。触摸并发 NOT_TESTED，长时 SKIP |
 
 回退到独立 H02 基线时，退出监视器，在 `D:\zhiya-hardware-workspace\temp\h08-pr99-r2-mwyyfhth\h02\build` 运行相同的 esptool `write_flash '@flash_args'`，该目录的应用为 `zhiya_hardware.bin`。测试后用 Ctrl+C 停止测试端口并撤销本次临时网络放行。
 
