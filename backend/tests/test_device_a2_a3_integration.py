@@ -696,7 +696,9 @@ def test_a4_web_pending_key_collision_retries_and_stable_failure(client,monkeypa
     _,claimed=claim_http(client)
     headers=device_headers(claimed["accessToken"])
     with closing(connect()) as db,db:
-        db.execute("UPDATE interaction_events SET request_key='occupied' WHERE id=1")
+        db.execute("""INSERT INTO request_executions(owner_account_id,session_id,scope_type,scope_id,
+            client_request_id,request_digest,status,execution_token,started_at,deadline_at)
+            VALUES (1,1,'SESSION_EVENT',1,'occupied','test','RUNNING','test',1,2)""")
     monkeypatch.setattr("app.services.device_events.secrets.token_urlsafe",lambda _: "occupied")
     assert_error(client.post(EVENTS,headers=headers,json=turn_body()),409,"IDEMPOTENCY_CONFLICT")
     # Fixture tears down the patch after this test.
@@ -711,6 +713,9 @@ def test_a4_unprojectable_next_page_and_replay_after_revoke(client):
     headers=device_headers(claimed["accessToken"])
     with closing(connect()) as db,db:
         db.execute("UPDATE story_pages SET body_text=? WHERE version_id=1 AND page_no=2",("芽"*257,))
+        db.execute("UPDATE story_versions SET approved_page_media_json='{}' WHERE id=1")
+    assignment = assert_data(client.get(ASSIGNMENT, headers=headers), 200)
+    assert assignment["page"]["defaultNextPageNumber"] is None
     assert_error(client.post(EVENTS,headers=headers,json=turn_body()),422,"DEVICE_CONTENT_UNSUPPORTED")
     with closing(connect()) as db,db:
         db.execute("UPDATE story_pages SET body_text='fixed' WHERE version_id=1 AND page_no=2")
@@ -718,6 +723,59 @@ def test_a4_unprojectable_next_page_and_replay_after_revoke(client):
     assert_data(client.post(EVENTS,headers=headers,json=turn_body(key="new")),201)
     assert client.delete(f"{PAIRINGS}/{issued['pairingId']}",headers=guardian_headers()).status_code==204
     assert_error(client.post(EVENTS,headers=headers,json=turn_body(key="new")),401,"AUTH_REQUIRED")
+
+
+def test_a4_web_and_device_same_revision_serialize(client):
+    _, claimed = claim_http(client)
+    barrier = Barrier(2)
+
+    def turn(path, headers, key):
+        barrier.wait(timeout=5)
+        return client.post(path, headers=headers, json=turn_body(key=key))
+
+    with ThreadPoolExecutor(2) as executor:
+        web = executor.submit(turn, "/api/v1/reading-sessions/1/events", guardian_headers(), "web")
+        device = executor.submit(turn, EVENTS, device_headers(claimed["accessToken"]), "device")
+        results = [web.result(timeout=10), device.result(timeout=10)]
+    assert sorted(result.status_code for result in results) == [201, 409]
+    assert next(result for result in results if result.status_code == 409).json()["error"]["code"] == "SESSION_CONFLICT"
+    with closing(connect()) as db:
+        assert db.execute("SELECT revision, visited_pages_json FROM reading_sessions WHERE id=1").fetchone()[:] == (2, "[1, 2]")
+        assert db.execute("SELECT COUNT(*) FROM interaction_events WHERE session_id=1 AND event_type='PAGE_CHANGED'").fetchone()[0] == 1
+
+
+def test_a4_receipt_failure_rolls_back_and_same_key_can_retry(client):
+    _, claimed = claim_http(client)
+    headers = device_headers(claimed["accessToken"])
+    with closing(connect()) as db, db:
+        db.execute("""CREATE TRIGGER fail_device_receipt BEFORE INSERT ON device_event_receipts
+                      BEGIN SELECT RAISE(ABORT, 'test'); END""")
+    assert_error(client.post(EVENTS, headers=headers, json=turn_body()), 504, "REQUEST_OUTCOME_UNKNOWN")
+    with closing(connect()) as db, db:
+        assert db.execute("SELECT current_page_no,revision FROM reading_sessions WHERE id=1").fetchone()[:] == (1, 1)
+        assert db.execute("SELECT COUNT(*) FROM interaction_events WHERE session_id=1").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM device_event_origins").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM device_event_receipts").fetchone()[0] == 0
+        db.execute("DROP TRIGGER fail_device_receipt")
+    assert_data(client.post(EVENTS, headers=headers, json=turn_body()), 201)
+
+
+def test_a4_new_pairing_has_independent_success_receipts(client):
+    issued, claimed = claim_http(client)
+    old_headers = device_headers(claimed["accessToken"])
+    first = assert_data(client.post(EVENTS, headers=old_headers, json=turn_body()), 201)
+    assert client.delete(f"{PAIRINGS}/{issued['pairingId']}", headers=guardian_headers()).status_code == 204
+    with closing(connect()) as db, db:
+        db.execute("INSERT INTO story_pages(version_id,page_no,body_text,image_ref) VALUES (1,3,'fixture','')")
+        db.execute("UPDATE story_pages SET default_next_page_number=3 WHERE version_id=1 AND page_no=2")
+        db.execute("UPDATE story_versions SET approved_page_media_json='{}' WHERE id=1")
+    issued = issue_http(client, key="issue-again")
+    new = assert_data(client.post(CLAIM, json=claim_body(issued["pairingCode"])), 201)
+    new_headers = device_headers(new["accessToken"])
+    assert assert_data(client.get(ASSIGNMENT, headers=new_headers), 200)["lastDeviceEvent"] is None
+    second = assert_data(client.post(EVENTS, headers=new_headers, json=turn_body(revision=2, page=3)), 201)
+    assert second["revision"] == 3 and second["interactionEventId"] != first["interactionEventId"]
+    assert_error(client.post(EVENTS, headers=old_headers, json=turn_body()), 401, "AUTH_REQUIRED")
 
 
 def test_a5_real_jpeg_current_visit_and_cross_family(client):
@@ -766,6 +824,67 @@ def test_a5_revoke_during_conversion_no_private_bytes(client,monkeypatch):
         return image
     monkeypatch.setattr(device_media,"render_visit",revoke)
     assert_error(client.get(MEDIA+key,headers=headers),401,"AUTH_REQUIRED")
+
+
+def test_a5_revoke_before_asgi_response_start(client, monkeypatch):
+    from app.api.v1 import devices
+
+    install_pinned_images()
+    _, claimed = claim_http(client)
+    headers = device_headers(claimed["accessToken"])
+    key = assert_data(client.get(ASSIGNMENT, headers=headers), 200)["page"]["imageRef"]
+    original = devices.fresh_visit
+
+    def revoke(*args, **kwargs):
+        with closing(connect()) as db, db:
+            db.execute("UPDATE auth_sessions SET revoked_at=? WHERE id=1", (int(time.time()*1000),))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(devices, "fresh_visit", revoke)
+    assert_error(client.get(MEDIA+key, headers=headers), 401, "AUTH_REQUIRED")
+
+
+@pytest.mark.parametrize("name", ["1", "1.released"])
+def test_a5_bound_filesystem_snapshot_and_missing_binding(client, name):
+    import json
+    from app.services import story_media
+
+    install_pinned_images()
+    meta, binding = story_media._manifest_paths(story_media._pin_store_root(), name)
+    with closing(connect()) as db, db:
+        version = db.execute("SELECT * FROM story_versions WHERE id=1").fetchone()
+        manifest = {"identity": story_media._identity_for_row(version, "LIBRARY"), "cover": None,
+                    "pages": json.loads(version["approved_page_media_json"])}
+        db.execute("UPDATE story_versions SET approved_page_media_json=NULL WHERE id=1")
+    raw = json.dumps(manifest).encode()
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    binding.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_bytes(raw)
+    binding.write_text(hashlib.sha256(raw).hexdigest(), encoding="ascii")
+    _, claimed = claim_http(client)
+    headers = device_headers(claimed["accessToken"])
+    key = assert_data(client.get(ASSIGNMENT, headers=headers), 200)["page"]["imageRef"]
+    assert client.get(MEDIA+key, headers=headers).status_code == 200
+    binding.unlink()
+    assert_error(client.get(MEDIA+key, headers=headers), 503, "DEPENDENCY_UNAVAILABLE", retryable=True)
+    assert not binding.exists()
+
+
+def test_a5_cmyk_is_rgb_with_preserved_aspect_ratio():
+    from io import BytesIO
+    from PIL import Image
+    from app.services.device_media import jpeg_from_bytes
+
+    out = BytesIO()
+    Image.new("CMYK", (200, 800), (0, 255, 255, 0)).save(out, "JPEG")
+    result = jpeg_from_bytes(out.getvalue())
+    assert len(result) <= 256*1024
+    with Image.open(BytesIO(result)) as decoded:
+        decoded.load()
+        assert decoded.mode == "RGB" and decoded.size == (75, 300)
+        r, g, b = decoded.getpixel((10, 10))
+        assert r > 245 and g < 10 and b < 10
+    assert jpeg_from_bytes(out.getvalue()[:-2]) is None
 
 
 def test_a5_bad_source_limits():

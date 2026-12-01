@@ -49,7 +49,13 @@ def pinned_blob_name(db, version, page):
             root=story_media._pin_store_root()
             identity=story_media._identity_for_row(version,version["storybook_source_type"])
             pages=None
-            for name in (f'{version["id"]}.released',str(version["id"])):
+            version_id = str(version["id"])
+            for name in (f"{version_id}.released", version_id):
+                if name == version_id:
+                    # A staged draft supersedes the original layout for Web release pinning.
+                    draft, draft_binding = story_media._manifest_paths(root, f"{version_id}.draft")
+                    if draft.exists() or draft_binding.exists():
+                        break
                 meta,binding=story_media._manifest_paths(root,name)
                 try:
                     data=bounded_read(meta,MAX_MANIFEST)
@@ -61,7 +67,8 @@ def pinned_blob_name(db, version, page):
                 if bounded_read(binding,64)!=hashlib.sha256(data).hexdigest().encode("ascii"):
                     unavailable()
                 manifest=json.loads(data)
-                if not isinstance(manifest,dict) or manifest.get("identity")!=identity:
+                if (not isinstance(manifest, dict) or manifest.get("identity") != identity
+                        or "cover" not in manifest or not isinstance(manifest.get("pages"), dict)):
                     unavailable()
                 pages=manifest.get("pages")
                 break

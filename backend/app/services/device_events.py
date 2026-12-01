@@ -11,7 +11,7 @@ import re
 import secrets
 
 from app.services.device_auth import DeviceAuthError, authenticate_device
-from app.services.device_pairing import MAX_ID, valid_id, projectable_text
+from app.services.device_pairing import MAX_ID, valid_id
 from app.services.reading_page_rules import device_successor
 
 
@@ -59,15 +59,13 @@ def save_device_page_event(db, config, *, authorization, cookies, body, now_ms, 
     if session[1] != body["expectedRevision"] or session[1] >= MAX_ID:
         reject(409,"SESSION_CONFLICT")
     try:
-        successor=device_successor(db,principal.version_id,session[0],session[2])
-    except (ValueError,TypeError):
+        successor, projectable = device_successor(db, principal.version_id, session[0], session[2])
+    except (ValueError, TypeError, RecursionError):
         raise DeviceAuthError(503,"DEPENDENCY_UNAVAILABLE") from None
     if successor != body["pageNumber"]:
         reject(409,"SESSION_CONFLICT")
     # Unprojectable next page must not advance the device reading session.
-    page=db.execute("SELECT body_text FROM story_pages WHERE version_id=? AND page_no=?",
-                    (principal.version_id,successor)).fetchone()
-    if page is None or not projectable_text(page[0]):
+    if not projectable:
         reject(422,"DEVICE_CONTENT_UNSUPPORTED")
     # Check both committed event keys and pending/failed Web execution keys.
     for _ in range(8):
