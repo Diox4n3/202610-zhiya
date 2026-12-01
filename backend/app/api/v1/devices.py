@@ -16,6 +16,7 @@ from app.api.v1.auth import _identify
 from app.db.connection import connect
 from app.services.device_auth import DeviceAuthError, DeviceConfig, authenticate_device
 from app.services.device_events import save_device_page_event
+from app.services.device_operations import reserve_request
 from app.services.device_media import assignment_with_media, read_device_image, fresh_visit
 from app.services.device_pairing import issue_pairing, claim_pairing, pairing_status, cancel_pairing
 
@@ -80,8 +81,11 @@ async def read_body(request, expect_json):
     try:
         doc=json.loads(raw.decode('utf-8'),object_pairs_hook=unique_object,parse_constant=reject_constant)
         # Fields are strictly flat scalars in the services. Reject invalid Unicode here.
+        nodes=0
         def check(value,depth=0):
-            if depth>12: raise ValueError('depth')
+            nonlocal nodes
+            nodes += 1
+            if depth>12 or nodes>2048: raise ValueError('depth or nodes')
             if isinstance(value,str):
                 if '\0' in value: raise ValueError('NUL')
                 value.encode('utf-8')
@@ -204,6 +208,7 @@ def reading_execute(request,operation,body):
     config=DeviceConfig.from_env()
     authorization,cookies=device_headers(request)
     try:
+        reserve_request(config,authorization,cookies,operation)
         if operation=="assignment":
             return success(request,assignment_with_media(config,authorization=authorization,cookies=cookies),200)
         if operation=="media":

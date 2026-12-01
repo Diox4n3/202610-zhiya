@@ -6,6 +6,7 @@ import hashlib
 import secrets
 import sqlite3
 import time
+from contextlib import closing, contextmanager
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from app.services import yaya_agent as yaya
 
 from app.api.v1.auth import (
     Principal,
+    _identify,
     SESSION_SECONDS,
     authorized_db,
     error,
@@ -28,6 +30,8 @@ from app.api.v1.auth import (
 from app.api.v1.storybooks import VISIBLE, owned_generation_version, page_object, readable_story_version
 from app.services.cleanup import delete_session_rows, purge_voice_media
 from app.services.reading_page_rules import default_successor
+from app.db.connection import connect
+from app.services.device_auth import DeviceConfig, read_state
 from app.services.reading_reports import (
     answer_based_report,
     fact_summary,
@@ -458,14 +462,39 @@ def session_event_object(event: sqlite3.Row, *, include_answer: bool) -> dict:
     return data
 
 
+@contextmanager
+def passive_device_sync_db(request):
+    """Guardian-only read snapshot: never settle grants, recover jobs or queue reports."""
+    with closing(connect()) as db, db:
+        db.execute("BEGIN")
+        config = DeviceConfig.from_env()
+        state = read_state(db) if config.usable and getattr(request.app.state,"isolated_device_routes",False) else None
+        if not state or not state[0] or state[2] != config.key_version:
+            yield db, None, error(request, 503, "DEPENDENCY_UNAVAILABLE", "设备同步暂不可用",
+                                  headers={"Cache-Control":"private, no-store"})
+            return
+        if request.headers.getlist("authorization") or len(request.headers.getlist("cookie")) > 1:
+            yield db, None, error(request, 401, "AUTH_REQUIRED", "请先登录",
+                                  headers={"Cache-Control":"private, no-store"})
+            return
+        principal, denial = _identify(db, request, csrf=False, now=int(time.time()*1000))
+        if denial is None and (principal is None or principal.role != "GUARDIAN"):
+            denial = error(request, 403, "FORBIDDEN", "仅限家长")
+        if denial is not None:
+            denial.headers["Cache-Control"] = "private, no-store"
+        yield db, principal if denial is None else None, denial
+
+
 @router.get("/{session_id}")
 def get_session(request: Request, response: Response, session_id: int = Path(ge=1, le=MAX_ID),
-                view: Literal["reading", "deletion-status"] = "reading"):
+                view: Literal["reading", "deletion-status", "device-sync"] = "reading"):
     deletion_check = view == "deletion-status"
+    passive = view == "device-sync"
     try:
-        with authorized_db(
+        context = passive_device_sync_db(request) if passive else authorized_db(
             request, guardian_only=deletion_check, settle_guardian=not deletion_check
-        ) as (db, principal, failure):
+        )
+        with context as (db, principal, failure):
             if failure:
                 return failure
             if deletion_check:
@@ -477,6 +506,17 @@ def get_session(request: Request, response: Response, session_id: int = Path(ge=
             row = owned_session(db, session_id, principal)
             if not row:
                 return error(request, 404, "RESOURCE_NOT_FOUND", "会话不可用")
+            if passive:
+                now = int(time.time()*1000)
+                if row["mode"] != "PARENT_CHILD" or row["grant_id"] is not None or row["status"] != "IN_PROGRESS" or not db.execute(
+                    """SELECT 1 FROM device_pairings d JOIN auth_sessions a ON a.id=d.issued_by_session_id
+                    JOIN device_auth_state g ON g.id=1
+                    WHERE d.session_id=? AND d.guardian_id=? AND d.status='ACTIVE'
+                    AND d.token_expires_at>? AND d.auth_epoch=g.auth_epoch
+                    AND a.revoked_at IS NULL AND a.expires_at>?""",
+                    (session_id,principal.guardian_id,now,now)).fetchone():
+                    return error(request, 404, "RESOURCE_NOT_FOUND", "设备同步会话不可用",
+                                 headers={"Cache-Control":"private, no-store"})
             event_query = """SELECT id, event_type, page_no, feedback, input_text, output_text, strategy_type, revision_after,
                                     json_extract(response_json, '$.data.replyText') AS reply_text,
                                     json_extract(response_json, '$.data.followupQuestion') AS followup_question,
@@ -494,9 +534,17 @@ def get_session(request: Request, response: Response, session_id: int = Path(ge=
                 session.update(childProfileId=row["profile_id"], sourceType=row["source_type"])
                 report_row = db.execute("SELECT * FROM reading_reports WHERE session_id = ?", (session_id,)).fetchone()
                 report = report_object(session_id, report_row)
-            data = {"session": session,
-                    "events": [session_event_object(event, include_answer=principal.role == "GUARDIAN") for event in events],
-                    "report": report}
+            projected = [session_event_object(event, include_answer=principal.role == "GUARDIAN") for event in events]
+            # Stable, minimal guardian-only provenance; no generation or device key.
+            if principal.role == "GUARDIAN" and db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='device_event_origins'").fetchone():
+                device_ids = {r[0] for r in db.execute("""SELECT o.interaction_event_id FROM device_event_origins o
+                    JOIN interaction_events e ON e.id=o.interaction_event_id
+                    WHERE e.session_id=? AND e.event_type='PAGE_CHANGED'""",(session_id,))}
+                for item in projected:
+                    if item["interactionEventId"] in device_ids:
+                        item["source"] = "DEVICE"
+            data = {"session": session, "events": projected, "report": report}
             if principal.role == "CHILD" and row["status"] == "IN_PROGRESS":
                 data["answerOptions"] = child_answer_options(db, row)
             response.headers["Cache-Control"] = "private, no-store"

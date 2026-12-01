@@ -1,3 +1,4 @@
+import { readDeviceSyncedSession } from '../../src/api/devicePairing'
 import { computed, reactive, ref } from 'vue'
 import { ReadingSessionMachine, RecoverableSessionError } from '../services/readingSessionMachine'
 
@@ -164,6 +165,7 @@ export function useReadingSession({ api, initialSessionId = null, initialSnapsho
     guidance,
     askQuestion,
     restore,
+    refreshDeviceReading: signal => machine.refreshDeviceReading(readDeviceSyncedSession, signal),
   }
 }
 

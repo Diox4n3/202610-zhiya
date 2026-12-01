@@ -84,6 +84,23 @@ export class ReadingSessionMachine {
     }
   }
 
+  async refreshDeviceReading(fetcher, signal) {
+    if (!this.session || this.session.mode !== 'PARENT_CHILD' || this.pending || this.activeMutation || this.unconfirmed || this.syncRequired) return false
+    const id = this.session.readingSessionId
+    this.pending = true
+    this._emit()
+    try {
+      const result = await fetcher(id, signal)
+      if (signal?.aborted || this.session?.readingSessionId !== id || this.activeMutation || this.unconfirmed
+          || result.data.session.revision < this.session.revision) return false
+      if (result.data.session.revision !== this.session.revision) this._setSnapshot(result.data, result.requestId)
+      return true
+    } finally {
+      this.pending = false
+      this._emit()
+    }
+  }
+
   async restore(sessionId, { signal } = {}) {
     this.pending = true
     this._emit()

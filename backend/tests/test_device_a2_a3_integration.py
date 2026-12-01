@@ -134,7 +134,7 @@ def client(database, monkeypatch):
     app = create_app(Settings(), SpeechSettings(), yaya_settings=YayaSettings())
     assert not any(getattr(route, "path", "").startswith("/api/v1/devices") for route in app.routes)
     assert not any(path.startswith("/api/v1/devices") for path in app.openapi()["paths"])
-    app.include_router(router)
+    app = create_app(Settings(), SpeechSettings(), yaya_settings=YayaSettings(), isolated_device_routes=True)
     with TestClient(app, base_url="https://testserver", client=("test-peer", 50000)) as isolated:
         yield isolated
     assert outbound == []
@@ -778,3 +778,57 @@ def test_a5_bad_source_limits():
     Image.new("RGB",(4001,2000)).save(out,"PNG")
     assert jpeg_from_bytes(out.getvalue()) is None
 
+
+
+def test_a6_passive_sync_is_guardian_read_only_with_origin(client):
+    _,claimed=claim_http(client)
+    headers=device_headers(claimed["accessToken"])
+    result=assert_data(client.post(EVENTS,headers=headers,json=turn_body()),201)
+    route="/api/v1/reading-sessions/1?view=device-sync"
+    with closing(connect()) as db:
+        before=db.total_changes
+        event_count=db.execute("SELECT COUNT(*) FROM interaction_events").fetchone()[0]
+        receipts=db.execute("SELECT COUNT(*) FROM request_executions").fetchone()[0]
+    synced=assert_data(client.get(route,headers=guardian_headers()),200)
+    assert synced["session"]["revision"]==2
+    assert synced["events"][-1]=={"interactionEventId":result["interactionEventId"],"eventType":"PAGE_CHANGED","pageNumber":2,"source":"DEVICE"}
+    assert_error(client.get(route,headers=guardian_headers(OTHER)),404,"RESOURCE_NOT_FOUND")
+    assert_error(client.get(route,headers=headers),401,"AUTH_REQUIRED")
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM interaction_events").fetchone()[0]==event_count
+        assert db.execute("SELECT COUNT(*) FROM request_executions").fetchone()[0]==receipts
+
+
+def test_a7_device_route_errors_no_store_and_unmounted_default(client):
+    response=client.get("/api/v1/devices/me/not-implemented")
+    assert response.status_code==404
+    assert response.headers["Cache-Control"]=="private, no-store"
+    response=client.post(MEDIA+"unimplemented")
+    assert response.status_code==405
+    assert response.headers["Cache-Control"]=="private, no-store"
+    assert response.headers["X-Content-Type-Options"]=="nosniff"
+
+
+def test_a7_authenticated_operation_rate_limit(client,monkeypatch):
+    from app.services import device_operations
+    _,claimed=claim_http(client)
+    headers=device_headers(claimed["accessToken"])
+    monkeypatch.setitem(device_operations.LIMITS,"event",2)
+    body=turn_body()
+    assert_data(client.post(EVENTS,headers=headers,json=body),201)
+    assert_data(client.post(EVENTS,headers=headers,json=body),200)
+    denied=client.post(EVENTS,headers=headers,json=body)
+    assert_error(denied,429,"RATE_LIMITED",retryable=True)
+    assert denied.headers["Retry-After"]=="60"
+
+
+def test_a7_disabled_gate_durably_revokes_and_cleans(client,monkeypatch):
+    from app.services.device_operations import maintain_devices
+    issued,claimed=claim_http(client)
+    monkeypatch.setenv("ZHIYA_DEVICE_API_ENABLED","false")
+    assert maintain_devices()
+    with closing(connect()) as db:
+        assert db.execute("SELECT enabled FROM device_auth_state").fetchone()[0]==0
+        assert db.execute("SELECT status,token_digest FROM device_pairings WHERE pairing_id=?",(issued["pairingId"],)).fetchone()[:]==("REVOKED",None)
+    monkeypatch.setenv("ZHIYA_DEVICE_API_ENABLED","true")
+    assert_error(client.post(EVENTS,headers=device_headers(claimed["accessToken"]),json=turn_body()),401,"AUTH_REQUIRED")

@@ -35,6 +35,7 @@ from app.services.voice_access import VoiceAuthenticator
 from app.services.voice_auth import GuardianVoiceAuthenticator
 from app.services.voice_media import VoiceMediaStore
 from app.services.reading_reports import recover_pending_reports
+from app.services.device_operations import maintain_devices
 from app.services import workshop_jobs
 from app.services.yaya_agent import YayaAgent
 from app.services.yaya_agent_config import YayaSettings
@@ -43,7 +44,8 @@ logger = logging.getLogger("zhiya.http")
 
 
 def create_app(settings: Settings | None = None, speech_settings: SpeechSettings | None = None,
-               *, voice_auth: VoiceAuthenticator | None = None, yaya_settings: YayaSettings | None = None) -> FastAPI:
+               *, voice_auth: VoiceAuthenticator | None = None, yaya_settings: YayaSettings | None = None,
+               isolated_device_routes: bool = False) -> FastAPI:
     config = settings if settings is not None else Settings.from_env()
     speech_config = speech_settings if speech_settings is not None else SpeechSettings.from_env()
     yaya_config = yaya_settings if yaya_settings is not None else YayaSettings.from_env()
@@ -59,6 +61,7 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
         # Single-worker first release: settle leftover PENDING reports before serving requests.
         recover_pending_reports()
         operations.maintain()
+        maintain_devices()
         async with ModelGateway(config) as gateway, VoiceGateway(speech_config) as voice_gateway, AsyncExitStack() as stack:
             app.state.model_settings = config
             app.state.model_gateway = gateway
@@ -73,6 +76,7 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
                 while True:
                     await asyncio.sleep(3600)
                     await asyncio.to_thread(operations.maintain)
+                    await asyncio.to_thread(maintain_devices)
                     try:
                         await asyncio.to_thread(yaya_db.expire, yaya_config)
                     except Exception as exc:
@@ -83,6 +87,8 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
                 while True:
                     await asyncio.sleep(30)
                     app.state.voice_media.expire()
+                    if isolated_device_routes:
+                        await asyncio.to_thread(maintain_devices)
             expiry_task = asyncio.create_task(expire_audio())
             workshop_task = asyncio.create_task(workshop_jobs.worker(app))
             try:
@@ -104,6 +110,7 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
     app.state.voice_auth = voice_auth if voice_auth is not None else GuardianVoiceAuthenticator()
     app.state.voice_media = VoiceMediaStore()
     app.state.speech_settings = speech_config
+    app.state.isolated_device_routes = isolated_device_routes
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):
@@ -120,8 +127,18 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
                 response = JSONResponse(error.as_response(request.state.request_id), status_code=500)
             route = request.scope.get("route")
             route_path = getattr(route, "path", "")
+            path = request.scope.get("path", "")
+            device_path = path == "/api/v1/devices" or path.startswith("/api/v1/devices/")
+            passive_sync = route_path == "/api/v1/reading-sessions/{session_id}" and request.query_params.get("view") == "device-sync"
+            if device_path or passive_sync:
+                response.headers["Cache-Control"] = "private, no-store"
+                if path.startswith("/api/v1/devices/me/media/"):
+                    response.headers["X-Content-Type-Options"] = "nosniff"
+            # Avoid individual success audit rows on high-frequency private reads.
+            quiet_read = response.status_code < 400 and request.method == "GET" and (passive_sync or route_path in {
+                "/api/v1/devices/me/assignment", "/api/v1/devices/me/media/{resource_key}", "/api/v1/devices/pairing-sessions"})
             duration = int((perf_counter() - started) * 1000)
-            if route_path.startswith("/api/v1/") and (route_path != "/api/v1/health" or response.status_code >= 400):
+            if not quiet_read and route_path.startswith("/api/v1/") and (route_path != "/api/v1/health" or response.status_code >= 400):
                 level = "OK"
                 if response.status_code in (401, 403):
                     level = "DENIED"
@@ -176,6 +193,10 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
     app.include_router(reading_sessions_router)
     app.include_router(reading_history_router)
     app.include_router(guidance_router)
+    # Only explicit test/demo factory callers can mount; normal module app is unchanged.
+    if isolated_device_routes:
+        from app.api.v1.devices import router as device_router
+        app.include_router(device_router)
 
     return app
 
