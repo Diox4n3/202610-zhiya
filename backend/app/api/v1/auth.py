@@ -254,8 +254,8 @@ def login(payload: Credentials, request: Request):
             token = secrets.token_urlsafe(32)
             now = int(time.time() * 1000)
             db.execute(
-                "INSERT INTO auth_sessions (account_id, token_digest, expires_at) VALUES (?, ?, ?)",
-                (account["id"], token_digest(token), now + SESSION_SECONDS * 1000),
+                "INSERT INTO auth_sessions (account_id, token_digest, expires_at, authenticated_at) VALUES (?, ?, ?, ?)",
+                (account["id"], token_digest(token), now + SESSION_SECONDS * 1000, now),
             )
             account_id = account["id"]
     except sqlite3.Error:
@@ -336,8 +336,8 @@ def parent_unlock(payload: Credentials, request: Request):
             revoke_grant_and_interrupt(db, principal.grant_id, now)
             new_token = secrets.token_urlsafe(32)
             db.execute(
-                "INSERT INTO auth_sessions (account_id, token_digest, expires_at) VALUES (?, ?, ?)",
-                (account["id"], token_digest(new_token), now + SESSION_SECONDS * 1000),
+                "INSERT INTO auth_sessions (account_id, token_digest, expires_at, authenticated_at) VALUES (?, ?, ?, ?)",
+                (account["id"], token_digest(new_token), now + SESSION_SECONDS * 1000, now),
             )
             account_id = account["id"]
     except sqlite3.Error:

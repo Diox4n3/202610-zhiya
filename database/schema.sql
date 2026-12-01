@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     account_id INTEGER NOT NULL REFERENCES accounts(id),
     token_digest TEXT NOT NULL UNIQUE,
     expires_at INTEGER NOT NULL,
-    revoked_at INTEGER
+    revoked_at INTEGER,
+    authenticated_at INTEGER
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS child_profiles (
@@ -277,3 +278,95 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_story_versions_active ON story_versions(sto
     WHERE status IN ('PUBLISHED', 'APPROVED_PRIVATE');
 CREATE UNIQUE INDEX IF NOT EXISTS uq_knowledge_items_active ON knowledge_items(item_key)
     WHERE status = 'APPROVED';
+
+-- H10-A1 additive device schema (synchronized with app/db/device_migration.py).
+CREATE TABLE IF NOT EXISTS device_auth_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),
+    auth_epoch INTEGER NOT NULL DEFAULT 0 CHECK (auth_epoch >= 0),
+    key_version TEXT CHECK (key_version IS NULL OR length(key_version) = 64),
+    CHECK (enabled = 0 OR key_version IS NOT NULL)
+) STRICT;
+INSERT OR IGNORE INTO device_auth_state(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS device_pairings (
+    pairing_id TEXT PRIMARY KEY NOT NULL CHECK (length(pairing_id) BETWEEN 16 AND 64),
+    generation TEXT NOT NULL UNIQUE CHECK (length(generation) BETWEEN 16 AND 64),
+    guardian_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    issued_by_session_id INTEGER NOT NULL REFERENCES auth_sessions(id) ON DELETE CASCADE,
+    profile_id INTEGER NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+    session_id INTEGER NOT NULL REFERENCES reading_sessions(id) ON DELETE CASCADE,
+    version_id INTEGER NOT NULL REFERENCES story_versions(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL CHECK (length(device_id) BETWEEN 16 AND 64),
+    commitment TEXT NOT NULL CHECK (length(commitment) = 43),
+    code_digest TEXT CHECK (code_digest IS NULL OR length(code_digest) = 64),
+    token_digest TEXT CHECK (token_digest IS NULL OR length(token_digest) = 64),
+    status TEXT NOT NULL CHECK (status IN ('PENDING','ACTIVE','EXPIRED','REVOKED')),
+    auth_epoch INTEGER NOT NULL CHECK (auth_epoch >= 0),
+    created_at INTEGER NOT NULL,
+    code_expires_at INTEGER NOT NULL CHECK (code_expires_at > created_at AND code_expires_at-created_at <= 120000),
+    claimed_at INTEGER,
+    token_expires_at INTEGER,
+    terminal_at INTEGER,
+    terminal_reason TEXT CHECK (terminal_reason IN ('EXPIRED','CANCELLED','UPSTREAM','DISABLED','KEY_ROTATED','RESTORED','ATTEMPTS_EXHAUSTED')),
+    failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts BETWEEN 0 AND 5),
+    CHECK ((claimed_at IS NULL AND token_expires_at IS NULL) OR
+           (claimed_at IS NOT NULL AND token_expires_at IS NOT NULL AND claimed_at >= created_at AND
+            claimed_at < code_expires_at AND token_expires_at > claimed_at AND token_expires_at-claimed_at <= 900000)),
+    CHECK ((status = 'PENDING' AND code_digest IS NOT NULL AND token_digest IS NULL AND claimed_at IS NULL AND terminal_at IS NULL AND terminal_reason IS NULL)
+        OR (status = 'ACTIVE' AND code_digest IS NULL AND token_digest IS NOT NULL AND claimed_at IS NOT NULL AND terminal_at IS NULL AND terminal_reason IS NULL)
+        OR (status IN ('EXPIRED','REVOKED') AND code_digest IS NULL AND token_digest IS NULL AND terminal_at IS NOT NULL AND terminal_reason IS NOT NULL)),
+    FOREIGN KEY (session_id,version_id) REFERENCES reading_sessions(id,version_id) ON DELETE CASCADE
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_device_live_session ON device_pairings(session_id) WHERE status IN ('PENDING','ACTIVE');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_device_live_installation ON device_pairings(device_id) WHERE status IN ('PENDING','ACTIVE');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_device_pending_code ON device_pairings(code_digest) WHERE code_digest IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_device_token ON device_pairings(token_digest) WHERE token_digest IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_device_pairing_auth_session ON device_pairings(issued_by_session_id);
+CREATE INDEX IF NOT EXISTS idx_device_pairing_profile ON device_pairings(profile_id);
+CREATE INDEX IF NOT EXISTS idx_device_pairing_version ON device_pairings(version_id);
+CREATE INDEX IF NOT EXISTS idx_device_pairing_terminal ON device_pairings(terminal_at);
+CREATE TABLE IF NOT EXISTS device_pairing_issue_receipts (
+    guardian_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    client_request_id TEXT NOT NULL CHECK (length(client_request_id) BETWEEN 1 AND 64),
+    request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+    pairing_id TEXT NOT NULL REFERENCES device_pairings(pairing_id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (guardian_id,client_request_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS device_event_receipts (
+    pairing_id TEXT NOT NULL REFERENCES device_pairings(pairing_id) ON DELETE CASCADE,
+    client_event_id TEXT NOT NULL CHECK (length(client_event_id) BETWEEN 1 AND 64),
+    request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+    outcome TEXT NOT NULL CHECK (outcome IN ('SUCCEEDED','FAILED')),
+    interaction_event_id INTEGER REFERENCES interaction_events(id) ON DELETE CASCADE,
+    revision INTEGER CHECK (revision BETWEEN 0 AND 9007199254740991),
+    response_status INTEGER NOT NULL,
+    error_code TEXT CHECK (error_code IS NULL OR length(error_code) BETWEEN 1 AND 64),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (pairing_id,client_event_id),
+    CHECK ((outcome = 'SUCCEEDED' AND interaction_event_id IS NOT NULL AND revision IS NOT NULL AND response_status = 201 AND error_code IS NULL)
+        OR (outcome = 'FAILED' AND interaction_event_id IS NULL AND revision IS NULL AND response_status IN (409,422) AND error_code IS NOT NULL))
+) STRICT;
+CREATE TABLE IF NOT EXISTS device_event_origins (
+    interaction_event_id INTEGER PRIMARY KEY REFERENCES interaction_events(id) ON DELETE CASCADE,
+    pairing_generation TEXT NOT NULL CHECK (length(pairing_generation) BETWEEN 16 AND 64),
+    source TEXT NOT NULL DEFAULT 'DEVICE' CHECK (source = 'DEVICE')
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS device_pairing_initial_state
+BEFORE INSERT ON device_pairings WHEN NEW.status <> 'PENDING'
+BEGIN SELECT RAISE(ABORT, 'device pairing must begin pending'); END;
+CREATE TRIGGER IF NOT EXISTS device_pairing_transition
+BEFORE UPDATE OF status ON device_pairings
+WHEN NEW.status <> OLD.status AND NOT ((OLD.status = 'PENDING' AND NEW.status IN ('ACTIVE','EXPIRED','REVOKED')) OR
+    (OLD.status = 'ACTIVE' AND NEW.status IN ('EXPIRED','REVOKED')))
+BEGIN SELECT RAISE(ABORT, 'invalid device pairing transition'); END;
+CREATE TRIGGER IF NOT EXISTS device_pairing_identity_immutable
+BEFORE UPDATE OF pairing_id,generation,guardian_id,issued_by_session_id,profile_id,session_id,version_id,device_id,commitment,auth_epoch,created_at,code_expires_at ON device_pairings
+BEGIN SELECT RAISE(ABORT, 'device pairing identity immutable'); END;
+CREATE TRIGGER IF NOT EXISTS device_pairing_active_credentials_immutable
+BEFORE UPDATE OF token_digest,claimed_at,token_expires_at ON device_pairings
+WHEN OLD.status='ACTIVE' AND NEW.status='ACTIVE'
+BEGIN SELECT RAISE(ABORT, 'active device credential immutable'); END;
+CREATE TRIGGER IF NOT EXISTS device_pairing_terminal_immutable
+BEFORE UPDATE ON device_pairings WHEN OLD.status IN ('EXPIRED','REVOKED')
+BEGIN SELECT RAISE(ABORT, 'terminal device pairing immutable'); END;
