@@ -509,12 +509,14 @@ def get_session(request: Request, response: Response, session_id: int = Path(ge=
             if passive:
                 now = int(time.time()*1000)
                 if row["mode"] != "PARENT_CHILD" or row["grant_id"] is not None or row["status"] != "IN_PROGRESS" or not db.execute(
-                    """SELECT 1 FROM device_pairings d JOIN auth_sessions a ON a.id=d.issued_by_session_id
+                    """SELECT 1 FROM device_pairings d JOIN auth_sessions a
+                    ON a.id=d.issued_by_session_id AND a.account_id=d.guardian_id
                     JOIN device_auth_state g ON g.id=1
-                    WHERE d.session_id=? AND d.guardian_id=? AND d.status='ACTIVE'
+                    WHERE d.session_id=? AND d.guardian_id=? AND d.profile_id=? AND d.version_id=?
+                    AND d.status='ACTIVE' AND d.claimed_at<=?
                     AND d.token_expires_at>? AND d.auth_epoch=g.auth_epoch
                     AND a.revoked_at IS NULL AND a.expires_at>?""",
-                    (session_id,principal.guardian_id,now,now)).fetchone():
+                    (session_id, principal.guardian_id, row["profile_id"], row["version_id"], now, now, now)).fetchone():
                     return error(request, 404, "RESOURCE_NOT_FOUND", "设备同步会话不可用",
                                  headers={"Cache-Control":"private, no-store"})
             event_query = """SELECT id, event_type, page_no, feedback, input_text, output_text, strategy_type, revision_after,

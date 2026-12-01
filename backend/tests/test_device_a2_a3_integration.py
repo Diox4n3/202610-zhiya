@@ -905,14 +905,20 @@ def test_a6_passive_sync_is_guardian_read_only_with_origin(client):
     result=assert_data(client.post(EVENTS,headers=headers,json=turn_body()),201)
     route="/api/v1/reading-sessions/1?view=device-sync"
     with closing(connect()) as db:
-        before=db.total_changes
         event_count=db.execute("SELECT COUNT(*) FROM interaction_events").fetchone()[0]
         receipts=db.execute("SELECT COUNT(*) FROM request_executions").fetchone()[0]
     synced=assert_data(client.get(route,headers=guardian_headers()),200)
     assert synced["session"]["revision"]==2
     assert synced["events"][-1]=={"interactionEventId":result["interactionEventId"],"eventType":"PAGE_CHANGED","pageNumber":2,"source":"DEVICE"}
     assert_error(client.get(route,headers=guardian_headers(OTHER)),404,"RESOURCE_NOT_FOUND")
+    assert_error(client.get(route,headers=guardian_headers(ADMIN)),403,"FORBIDDEN")
     assert_error(client.get(route,headers=headers),401,"AUTH_REQUIRED")
+    child = "synthetic-passive-sync-child"
+    now = int(time.time() * 1000)
+    with closing(connect()) as db, db:
+        db.execute("""INSERT INTO child_grants(profile_id,issued_by_session_id,token_digest,issued_at,expires_at)
+                      VALUES (1,4,?,?,?)""", (token_digest(child), now-1000, now+60000))
+    assert_error(client.get(route,headers=guardian_headers(child)),403,"FORBIDDEN")
     with closing(connect()) as db:
         assert db.execute("SELECT COUNT(*) FROM interaction_events").fetchone()[0]==event_count
         assert db.execute("SELECT COUNT(*) FROM request_executions").fetchone()[0]==receipts
@@ -928,6 +934,29 @@ def test_a7_device_route_errors_no_store_and_unmounted_default(client):
     assert response.headers["X-Content-Type-Options"]=="nosniff"
 
 
+def test_a7_default_gate_and_error_responses(database, monkeypatch):
+    from app.api.v1 import devices
+
+    with TestClient(create_app(Settings(), SpeechSettings(), yaya_settings=YayaSettings())) as ordinary:
+        assert ordinary.get(ASSIGNMENT).status_code == 404
+        assert ordinary.get(ASSIGNMENT).headers["Cache-Control"] == "private, no-store"
+        sync = ordinary.get("/api/v1/reading-sessions/1?view=device-sync", headers=guardian_headers())
+        assert_error(sync, 503, "DEPENDENCY_UNAVAILABLE")
+    monkeypatch.delenv("ZHIYA_DEVICE_API_ENABLED")
+    with TestClient(create_app(Settings(), SpeechSettings(), yaya_settings=YayaSettings(),
+                               isolated_device_routes=True)) as isolated:
+        assert_error(isolated.get(ASSIGNMENT), 401, "AUTH_REQUIRED")
+        assert_error(isolated.get("/api/v1/reading-sessions/0?view=device-sync"), 422, "VALIDATION_ERROR")
+
+        def fail_inside_route(*_args, **_kwargs):
+            raise RuntimeError("test unexpected endpoint error")
+
+        monkeypatch.setattr(devices, "reserve_request", fail_inside_route)
+        error = isolated.get(MEDIA+"synthetic-key")
+        assert_error(error, 500, "INTERNAL_ERROR")
+        assert error.headers["X-Content-Type-Options"] == "nosniff"
+
+
 def test_a7_authenticated_operation_rate_limit(client,monkeypatch):
     from app.services import device_operations
     _,claimed=claim_http(client)
@@ -941,6 +970,62 @@ def test_a7_authenticated_operation_rate_limit(client,monkeypatch):
     assert denied.headers["Retry-After"]=="60"
 
 
+def test_a7_read_limits_are_durable_and_separate(client, monkeypatch):
+    from app.services import device_operations
+
+    install_pinned_images()
+    _, claimed = claim_http(client)
+    headers = device_headers(claimed["accessToken"])
+    for operation in ("assignment", "media"):
+        monkeypatch.setitem(device_operations.LIMITS, operation, 1)
+    key = assert_data(client.get(ASSIGNMENT, headers=headers), 200)["page"]["imageRef"]
+    image = client.get(MEDIA+key, headers=headers)
+    assert image.status_code == 200 and image.headers["Content-Type"] == "image/jpeg"
+    for url in (ASSIGNMENT, MEDIA+key):
+        denied = client.get(url, headers=headers)
+        assert_error(denied, 429, "RATE_LIMITED", retryable=True)
+        assert denied.headers["Retry-After"] == "60"
+    with closing(connect()) as db:
+        counts = db.execute("SELECT bucket,COUNT(*) FROM device_pairing_rate_events WHERE bucket LIKE 'usage:%' GROUP BY bucket").fetchall()
+    assert sorted(row[1] for row in counts) == [1, 1, 2]
+    assert all(claimed["accessToken"] not in row[0] and DEVICE not in row[0] for row in counts)
+
+
+def test_a7_media_conversion_saturation_releases_slots(client, monkeypatch):
+    from threading import Event, Lock
+    from app.services import device_media
+
+    install_pinned_images()
+    _, claimed = claim_http(client)
+    headers = device_headers(claimed["accessToken"])
+    key = assert_data(client.get(ASSIGNMENT, headers=headers), 200)["page"]["imageRef"]
+    ready, release = Event(), Event()
+    lock = Lock()
+    conversions = 0
+    render = device_media.render_visit
+
+    def hold_conversion(visit):
+        nonlocal conversions
+        with lock:
+            conversions += 1
+            if conversions == 2:
+                ready.set()
+        assert release.wait(timeout=15)
+        return render(visit)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(device_media, "render_visit", hold_conversion)
+        with ThreadPoolExecutor(2) as pool:
+            requests = [pool.submit(client.get, MEDIA+key, headers=headers) for _ in range(2)]
+            try:
+                assert ready.wait(timeout=15)
+                assert_error(client.get(MEDIA+key, headers=headers), 503, "DEPENDENCY_UNAVAILABLE", retryable=True)
+            finally:
+                release.set()
+            assert [request.result(timeout=15).status_code for request in requests] == [200, 200]
+    assert client.get(MEDIA+key, headers=headers).status_code == 200
+
+
 def test_a7_disabled_gate_durably_revokes_and_cleans(client,monkeypatch):
     from app.services.device_operations import maintain_devices
     issued,claimed=claim_http(client)
@@ -951,3 +1036,93 @@ def test_a7_disabled_gate_durably_revokes_and_cleans(client,monkeypatch):
         assert db.execute("SELECT status,token_digest FROM device_pairings WHERE pairing_id=?",(issued["pairingId"],)).fetchone()[:]==("REVOKED",None)
     monkeypatch.setenv("ZHIYA_DEVICE_API_ENABLED","true")
     assert_error(client.post(EVENTS,headers=device_headers(claimed["accessToken"]),json=turn_body()),401,"AUTH_REQUIRED")
+
+
+def test_a7_periodic_cleanup_expires_then_purges_receipts(database, monkeypatch):
+    import asyncio
+    from threading import Event
+    from app import main
+    from app.services import device_operations
+
+    tick = Event()
+    maintained = Event()
+    now = [time.time()]
+    monkeypatch.setattr(device_operations, "time", SimpleNamespace(time=lambda: now[0]))
+    maintain = main.maintain_devices
+
+    async def sleep(delay):
+        if delay == 30:
+            await asyncio.to_thread(tick.wait, 10)
+            tick.clear()
+        else:
+            await asyncio.sleep(delay)
+
+    def observed_maintenance():
+        result = maintain()
+        maintained.set()
+        return result
+
+    monkeypatch.setattr(main, "asyncio", SimpleNamespace(sleep=sleep, to_thread=asyncio.to_thread,
+                       create_task=asyncio.create_task, CancelledError=asyncio.CancelledError))
+    monkeypatch.setattr(main, "maintain_devices", observed_maintenance)
+    app = create_app(Settings(), SpeechSettings(), yaya_settings=YayaSettings(), isolated_device_routes=True)
+    with TestClient(app, base_url="https://testserver") as isolated:
+        issued, _ = claim_http(isolated)
+        with closing(connect()) as db:
+            expiry = db.execute("SELECT token_expires_at FROM device_pairings WHERE pairing_id=?",
+                                (issued["pairingId"],)).fetchone()[0]
+        maintained.clear()
+        now[0] = (expiry + 1000) / 1000
+        tick.set()
+        assert maintained.wait(10)
+        with closing(connect()) as db:
+            assert db.execute("SELECT status,terminal_at,token_digest FROM device_pairings WHERE pairing_id=?",
+                              (issued["pairingId"],)).fetchone()[:] == ("EXPIRED", expiry, None)
+            assert db.execute("SELECT COUNT(*) FROM device_pairing_issue_receipts").fetchone()[0] == 1
+        maintained.clear()
+        now[0] = (expiry + 86400000 + 1000) / 1000
+        tick.set()
+        assert maintained.wait(10)
+        with closing(connect()) as db:
+            assert db.execute("SELECT COUNT(*) FROM device_pairings").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM device_pairing_issue_receipts").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM device_pairing_rate_events").fetchone()[0] == 0
+        tick.set()
+
+
+def test_a7_restore_copy_rejects_old_token_receipt_and_media(client, tmp_path, monkeypatch):
+    from shutil import copytree
+    from app.services.device_auth import reset_after_restore
+    from app.services.story_media import _pin_store_root
+
+    install_pinned_images()
+    _, claimed = claim_http(client)
+    old = device_headers(claimed["accessToken"])
+    turn = assert_data(client.post(EVENTS, headers=old, json=turn_body()), 201)
+    old_key = assert_data(client.get(ASSIGNMENT, headers=old), 200)["page"]["imageRef"]
+    original_media = _pin_store_root()
+    backup = tmp_path / "restore-copy.sqlite3"
+    with closing(connect()) as original, closing(sqlite3.connect(backup)) as restored:
+        original.backup(restored)
+    monkeypatch.setenv("ZHIYA_DB_PATH", str(backup))
+    copytree(original_media, _pin_store_root())
+    assert client.get(MEDIA+old_key, headers=old).status_code == 200
+    for name, key in zip(KEY_NAMES, (b"d"*32, b"e"*32, b"f"*32), strict=True):
+        monkeypatch.setenv(name, base64url(key))
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        reset_after_restore(db, DeviceConfig.from_env(), int(time.time()*1000))
+    assert_error(client.get(ASSIGNMENT, headers=old), 401, "AUTH_REQUIRED")
+    assert_error(client.post(EVENTS, headers=old, json=turn_body()), 401, "AUTH_REQUIRED")
+    assert_error(client.get(MEDIA+old_key, headers=old), 401, "AUTH_REQUIRED")
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        assert db.execute("SELECT enabled FROM device_auth_state").fetchone()[0] == 0
+        assert db.execute("SELECT revision FROM reading_sessions WHERE id=1").fetchone()[0] == turn["revision"]
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        enable_isolated_gate(db, DeviceConfig.from_env())
+    issued = issue_http(client, key="fixture-restored")
+    claimed = assert_data(client.post(CLAIM, json=claim_body(issued["pairingCode"])), 201)
+    new = device_headers(claimed["accessToken"])
+    assert assert_data(client.get(ASSIGNMENT, headers=new), 200)["lastDeviceEvent"] is None
+    assert_error(client.get(MEDIA+old_key, headers=new), 404, "RESOURCE_NOT_FOUND")
