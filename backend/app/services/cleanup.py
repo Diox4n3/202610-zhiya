@@ -5,6 +5,10 @@ from collections.abc import Iterable
 
 def delete_session_rows(db, session_id: int) -> None:
     """Remove all database rows owned by one reading session in foreign-key order."""
+    # Device origin follows the event; pairing issue/event receipts cascade from the pairing.
+    db.execute("DELETE FROM device_event_receipts WHERE pairing_id IN (SELECT pairing_id FROM device_pairings WHERE session_id=?)", (session_id,))
+    db.execute("DELETE FROM device_event_origins WHERE interaction_event_id IN (SELECT id FROM interaction_events WHERE session_id=?)", (session_id,))
+    db.execute("DELETE FROM device_pairings WHERE session_id=?", (session_id,))
     db.execute(
         "DELETE FROM event_evidence WHERE event_id IN (SELECT id FROM interaction_events WHERE session_id = ?)",
         (session_id,),

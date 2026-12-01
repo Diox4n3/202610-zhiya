@@ -93,6 +93,62 @@ BEGIN SELECT RAISE(ABORT, 'active device credential immutable'); END;
 CREATE TRIGGER IF NOT EXISTS device_pairing_terminal_immutable
 BEFORE UPDATE ON device_pairings WHEN OLD.status IN ('EXPIRED','REVOKED')
 BEGIN SELECT RAISE(ABORT, 'terminal device pairing immutable'); END;
+
+CREATE TABLE IF NOT EXISTS device_pairing_rate_events (
+    id INTEGER PRIMARY KEY,
+    bucket TEXT NOT NULL CHECK (length(bucket) BETWEEN 1 AND 96),
+    occurred_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_device_pairing_rate_bucket_time ON device_pairing_rate_events(bucket,occurred_at);
+CREATE INDEX IF NOT EXISTS idx_device_pairing_rate_time ON device_pairing_rate_events(occurred_at);
+CREATE TRIGGER IF NOT EXISTS device_a2_auth_session_revoked
+AFTER UPDATE OF revoked_at,expires_at,account_id,token_digest ON auth_sessions
+WHEN NEW.revoked_at IS NOT NULL OR NEW.expires_at < OLD.expires_at OR NEW.account_id <> OLD.account_id OR NEW.token_digest <> OLD.token_digest
+BEGIN
+    UPDATE device_pairings SET status='REVOKED',terminal_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+        terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
+    WHERE issued_by_session_id=OLD.id AND status IN ('PENDING','ACTIVE');
+END;
+CREATE TRIGGER IF NOT EXISTS device_a2_reading_ended
+AFTER UPDATE OF status,mode,grant_id,profile_id,version_id ON reading_sessions
+WHEN NEW.status <> 'IN_PROGRESS' OR NEW.mode <> 'PARENT_CHILD' OR NEW.grant_id IS NOT NULL OR NEW.profile_id <> OLD.profile_id OR NEW.version_id <> OLD.version_id
+BEGIN
+    UPDATE device_pairings SET status='REVOKED',terminal_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+        terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
+    WHERE session_id=OLD.id AND status IN ('PENDING','ACTIVE');
+END;
+CREATE TRIGGER IF NOT EXISTS device_a2_version_invalid
+AFTER UPDATE OF status,reviewed_by_id,reviewed_at,storybook_id ON story_versions
+WHEN NEW.status NOT IN ('PUBLISHED','APPROVED_PRIVATE','RETIRED') OR NEW.reviewed_by_id IS NULL OR NEW.reviewed_at IS NULL OR NEW.storybook_id <> OLD.storybook_id
+BEGIN
+    UPDATE device_pairings SET status='REVOKED',terminal_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+        terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
+    WHERE version_id=OLD.id AND status IN ('PENDING','ACTIVE');
+END;
+CREATE TRIGGER IF NOT EXISTS device_a2_guardian_role
+AFTER UPDATE OF role ON accounts
+WHEN NEW.role <> 'GUARDIAN'
+BEGIN
+    UPDATE device_pairings SET status='REVOKED',terminal_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+        terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
+    WHERE guardian_id=OLD.id AND status IN ('PENDING','ACTIVE');
+END;
+CREATE TRIGGER IF NOT EXISTS device_a2_profile_owner
+AFTER UPDATE OF guardian_id ON child_profiles
+WHEN NEW.guardian_id <> OLD.guardian_id
+BEGIN
+    UPDATE device_pairings SET status='REVOKED',terminal_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+        terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
+    WHERE profile_id=OLD.id AND status IN ('PENDING','ACTIVE');
+END;
+CREATE TRIGGER IF NOT EXISTS device_a2_book_owner
+AFTER UPDATE OF owner_guardian_id,source_type ON storybooks
+WHEN NEW.owner_guardian_id IS NOT OLD.owner_guardian_id OR NEW.source_type <> OLD.source_type
+BEGIN
+    UPDATE device_pairings SET status='REVOKED',terminal_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+        terminal_reason='UPSTREAM',code_digest=NULL,token_digest=NULL
+    WHERE version_id IN (SELECT id FROM story_versions WHERE storybook_id=OLD.id) AND status IN ('PENDING','ACTIVE');
+END;
 """.strip()
 
 
