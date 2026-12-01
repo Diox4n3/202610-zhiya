@@ -1,8 +1,14 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ageLabels } from '../src/data/bookMetadata'
 import { countReadPages } from '../src/data/readingProgress'
-import { parseMobileRoute } from '../src/data/mobileRoute'
+import { accountSections } from '../src/data/accountSections'
+import { mobileSignInUrl, parseMobileRoute } from '../src/data/mobileRoute'
+import AccountIcon from '../src/components/AccountIcon.vue'
+import ProfileAvatar from '../src/components/ProfileAvatar.vue'
+import MobileProfilePicker from './components/MobileProfilePicker.vue'
+import { childAvatarKey, readProfileAvatar } from '../src/data/profileAvatar'
+import YayaConsentPanel from '../src/components/YayaConsentPanel.vue'
 import demoBooks from './data/demo-books.json'
 import ReaderView from './components/ReaderView.vue'
 import ReadingSummary from './components/ReadingSummary.vue'
@@ -12,6 +18,8 @@ import { ReadingSessionsApi } from './api/readingSessions'
 import { VoiceApi } from './api/voice'
 import { ApiError, readCookie, requestJson } from './api/client'
 import { LiveBooksApi } from './api/liveBooks'
+
+const MobileWorkshop = defineAsyncComponent(() => import('./components/MobileWorkshop.vue'))
 
 const STORAGE_KEY = 'zhiya_vue_demo_reading_records'
 const SHELF_KEY = 'zhiya_vue_private_shelf'
@@ -29,6 +37,7 @@ const books = demoBooks.books.map((book) => ({
 const { publicSite } = defineProps({ publicSite: Boolean })
 const mode = ref(publicSite ? 'live' : 'demo')
 const activeTab = ref('home')
+const workshopSourceId = ref(null)
 const selectedBook = ref(books[0])
 const detailBook = ref(null)
 const detailOrigin = ref('library')
@@ -41,6 +50,10 @@ const profiles = ref([])
 const profilesPending = ref(false)
 const profilesError = ref('')
 const activeProfile = computed(() => profiles.value.find((profile) => profile.childProfileId === childProfileId.value))
+const avatarAccountId = ref(null)
+const activeChildAvatarKey = computed(() => childAvatarKey(avatarAccountId.value, activeProfile.value?.childProfileId))
+const activeChildAvatar = ref('')
+watch(activeChildAvatarKey, key => { activeChildAvatar.value = readProfileAvatar(key) }, { immediate: true })
 const profileTab = computed(() => ['home', 'library', 'profile', 'detail'].includes(activeTab.value))
 const offlineDemo = window.location.protocol === 'file:'
 const searchQuery = ref('')
@@ -64,6 +77,7 @@ const readerError = ref('')
 const pageSize = 20
 let accountCookie = ''
 let accountScope
+const workshopAccountRequest = shallowRef(null)
 let historyGeneration = 0
 const liveFilteredBooks = computed(() => liveBooks.value.filter((book) =>
   book.title.toLowerCase().includes(searchQuery.value.trim().toLowerCase())))
@@ -124,6 +138,9 @@ function recordRecent(book) {
 function selectTab(tab) {
   goTo(`#${tab}`)
 }
+function openWorkshopContinuation(sessionId) {
+  if (!syncAccount() && validId(sessionId)) goTo(`#workshop/continue/${sessionId}`)
+}
 function chooseBook(book) { selectedBook.value = book }
 function openBookDetail(book, origin = activeTab.value) {
   detailOrigin.value = origin
@@ -141,6 +158,7 @@ function applyRoute() {
   if (handledHash === hash) return
   handledHash = hash
   const route = parseMobileRoute(hash)
+  workshopSourceId.value = route.sourceSessionId || null
   const routeId = ++navigation
   if (readerConfig.value?.mode === 'live') invalidateHistory()
   readerConfig.value = detailBook.value = null
@@ -233,6 +251,10 @@ function accountRequest(scope) {
   }
 }
 
+function consentRequest(path, options) {
+  return accountRequest(accountScope)(`/api/v1${path}`, options)
+}
+
 function invalidateHistory() {
   historyGeneration += 1
   liveRecords.value = []
@@ -244,6 +266,7 @@ function invalidateHistory() {
 
 function clearLiveData() {
   invalidateHistory()
+  avatarAccountId.value = null
   childProfileId.value = null
   profiles.value = []
   profilesPending.value = false
@@ -268,6 +291,7 @@ function syncAccount() {
   accountScope?.abort()
   accountCookie = cookie
   accountScope = new AbortController()
+  workshopAccountRequest.value = accountRequest(accountScope)
   if (changed && (readerConfig.value || ['book', 'reader'].includes(parseMobileRoute(window.location.hash).name))) {
     goTo('#home')
   }
@@ -278,7 +302,11 @@ function syncAccount() {
 }
 
 function syncStoredAccount(event) {
-  if (event.storageArea === localStorage && [null, 'zhiya.account', 'zhiya.role'].includes(event.key)) syncAccount()
+  if (event.storageArea !== localStorage) return
+  if ([null, 'zhiya.account', 'zhiya.role'].includes(event.key)) syncAccount()
+  if (event.key === null || event.key === activeChildAvatarKey.value) {
+    activeChildAvatar.value = readProfileAvatar(activeChildAvatarKey.value)
+  }
 }
 
 watch(mode, () => {
@@ -321,14 +349,42 @@ async function loadProfiles() {
     const { data } = await accountRequest(scope)('/api/v1/child-profiles')
     if (!scopeIsCurrent(scope)) return
     profiles.value = data.items
-    if (!activeProfile.value) childProfileId.value = data.items.length === 1 ? data.items[0].childProfileId : null
+    if (!activeProfile.value || activeTab.value === 'profile') {
+      const savedId = Number(localStorage.getItem('zhiya.activeProfileId'))
+      const savedProfile = data.items.find(profile => profile.childProfileId === savedId)
+      childProfileId.value = savedProfile?.childProfileId ?? (data.items.length === 1 ? data.items[0].childProfileId : null)
+    }
+    if (data.items.length && !avatarAccountId.value) void loadAvatarAccount(scope)
   } catch (error) {
     if (!scopeIsCurrent(scope)) return
-    if (publicSite && error.status === 401) window.location.replace('/?entry=mobile#auth')
-    else profilesError.value = error.message
+    if (publicSite && error.status === 401) {
+      window.location.replace(mobileSignInUrl(activeTab.value === 'original' ? window.location.hash : ''))
+    } else {
+      profilesError.value = error.message
+    }
   } finally {
     if (scopeIsCurrent(scope)) profilesPending.value = false
   }
+}
+
+async function loadAvatarAccount(scope) {
+  try {
+    const { data } = await accountRequest(scope)('/api/v1/auth/sessions/current', { cache: 'no-store' })
+    if (scopeIsCurrent(scope) && data.role === 'GUARDIAN') avatarAccountId.value = data.accountId
+  } catch {
+    // A failed avatar identity lookup leaves the child's initials available.
+  }
+}
+
+function selectFamilyProfile(id) {
+  childProfileId.value = id
+  localStorage.setItem('zhiya.activeProfileId', String(id))
+}
+
+function readWithProfile(profileId, versionId) {
+  if (syncAccount()) return
+  selectFamilyProfile(profileId)
+  void startLive({ versionId })
 }
 
 async function loadLiveBooks() {
@@ -467,7 +523,9 @@ function useStoryTemplate(book) { chooseBook(book); startDemo(book) }
       @exit="exitReader"
     />
   </main>
-  <ReaderView v-else-if="readerConfig" :key="readerConfig.key" :book="readerConfig.book" :mode="readerConfig.mode" :session-api="readerConfig.sessionApi" :voice-api="readerConfig.voiceApi" :child-profile-id="readerConfig.childProfileId" :story-version-id="readerConfig.storyVersionId" :initial-session-id="readerConfig.initialSessionId" :initial-snapshot="readerConfig.initialSnapshot" @exit="exitReader" @session="rememberReadingRoute" @finished="handleReadingFinished" />
+  <ReaderView v-else-if="readerConfig" :key="readerConfig.key" :book="readerConfig.book" :mode="readerConfig.mode" :session-api="readerConfig.sessionApi" :voice-api="readerConfig.voiceApi" :child-profile-id="readerConfig.childProfileId" :story-version-id="readerConfig.storyVersionId" :initial-session-id="readerConfig.initialSessionId" :initial-snapshot="readerConfig.initialSnapshot"
+    :exit-label="readerOrigin === 'original' ? '返回创作工坊' : '返回绘本馆'" @exit="exitReader" @session="rememberReadingRoute"
+    @finished="handleReadingFinished" @continue-story="openWorkshopContinuation" />
 
   <div v-else class="library-shell">
     <header v-if="activeTab !== 'detail'" class="app-header">
@@ -477,7 +535,10 @@ function useStoryTemplate(book) { chooseBook(book); startDemo(book) }
       <div class="app-header-actions">
         <button class="icon-action" type="button" aria-label="搜索绘本" @click="openSearch">⌕</button>
         <button v-if="!publicSite" class="mode-mini" type="button" @click="mode = mode === 'demo' ? 'live' : 'demo'">{{ mode === 'demo' ? '演示' : '实机' }}</button>
-        <button class="avatar-button" type="button" aria-label="家长中心" @click="selectTab('profile')">{{ mode === 'demo' ? '禾' : activeProfile?.nickname?.charAt(0) || '家' }}</button>
+        <button class="avatar-button" type="button" aria-label="家长中心" @click="selectTab('profile')">
+          <ProfileAvatar v-if="mode === 'live' && activeProfile" kind="child" :avatar="activeChildAvatar" :nickname="activeProfile.nickname || '童'" />
+          <template v-else>{{ mode === 'demo' ? '禾' : '家' }}</template>
+        </button>
       </div>
     </header>
 
@@ -485,18 +546,8 @@ function useStoryTemplate(book) { chooseBook(book); startDemo(book) }
       <p v-if="readerError" class="inline-error" role="alert">{{ readerError }}</p>
       <template v-if="mode === 'live' && profileTab">
         <section v-if="activeTab !== 'detail'" class="inner-page-head"><div><h1>{{ { home: '今天和谁一起读？', library: '绘本馆', profile: '我的阅读空间' }[activeTab] }}</h1></div></section>
-        <p v-if="profilesPending" role="status">正在读取儿童档案…</p>
-        <div v-else-if="profilesError" role="alert">{{ profilesError }} <button type="button" @click="loadProfiles">重试</button></div>
-        <label v-else-if="profiles.length" class="family-profile">儿童档案
-          <select v-model="childProfileId" :disabled="readerPending">
-            <option disabled :value="null">请选择孩子</option>
-            <option v-for="(profile, index) in profiles" :key="profile.childProfileId" :value="profile.childProfileId">{{ profile.nickname || ('孩子 ' + (index + 1)) }}</option>
-          </select>
-        </label>
-        <div v-else class="empty-state compact"><strong>先为孩子建一份阅读档案</strong>
-          <a href="/#account/children" target="_blank" rel="noopener">去创建儿童档案</a>
-          <button class="text-button" type="button" @click="loadProfiles">已创建，刷新档案</button>
-        </div>
+        <MobileProfilePicker :profiles="profiles" :selected-id="childProfileId" :pending="profilesPending" :error="profilesError"
+          :disabled="readerPending" @select="selectFamilyProfile" @retry="loadProfiles" />
       </template>
 
       <template v-if="activeTab === 'home' && mode === 'demo'">
@@ -556,12 +607,23 @@ function useStoryTemplate(book) { chooseBook(book); startDemo(book) }
       </template>
 
       <template v-else-if="activeTab === 'original'">
-        <section class="inner-page-head"><div><p class="eyebrow">原创故事</p><h1>只属于你们的故事</h1></div></section>
-        <section v-if="!offlineDemo" class="info-panel">
-          <p>在创作工坊设置故事主题，生成并审核绘本，再加入私人书架。</p>
-          <a class="button button-primary" href="/#workshop">前往创作工坊</a>
-        </section>
-        <section v-if="mode === 'demo'" class="info-panel"><strong>演示绘本</strong><button class="button button-ghost button-small" type="button" @click="useStoryTemplate(books[0])">用《{{ books[0].title }}》体验共读</button></section>
+        <MobileWorkshop v-if="mode === 'live' && workshopAccountRequest" :request="workshopAccountRequest"
+          :active-profile="activeProfile" :profiles="profiles" :source-session-id="workshopSourceId" @navigate="selectTab"
+          @start-story="versionId => startLive({ versionId })"
+          @continue-story="restoreId => startLive({ restoreId })">
+          <template #reading-profile="{ versionId }">
+            <MobileProfilePicker label="选择孩子，开始阅读" :profiles="profiles" :pending="profilesPending" :error="profilesError" :disabled="readerPending"
+              @select="id => readWithProfile(id, versionId)" @retry="loadProfiles" />
+          </template>
+        </MobileWorkshop>
+        <template v-else>
+          <section class="inner-page-head"><div><p class="eyebrow">原创故事</p><h1>只属于你们的故事</h1></div></section>
+          <section v-if="!offlineDemo && mode === 'demo'" class="info-panel">
+            <p>登录家长账号后，可以创作并审核自己的绘本。</p>
+            <button class="button button-primary" type="button" @click="mode = 'live'">打开创作工坊</button>
+          </section>
+          <section v-if="mode === 'demo'" class="info-panel"><strong>演示绘本</strong><button class="button button-ghost button-small" type="button" @click="useStoryTemplate(books[0])">用《{{ books[0].title }}》体验共读</button></section>
+        </template>
       </template>
 
       <template v-else-if="activeTab === 'growth'">
@@ -614,16 +676,21 @@ function useStoryTemplate(book) { chooseBook(book); startDemo(book) }
         <section v-if="mode === 'demo'" class="inner-page-head"><div><p class="eyebrow">演示档案</p><h1>芽芽的阅读空间</h1></div></section>
         <article v-if="mode === 'demo'" class="profile-card"><span class="profile-avatar">禾</span><div><strong>芽芽</strong><p>3-4 岁 · 喜欢动物和勇气</p></div></article>
         <article v-else-if="activeProfile" class="profile-card">
-          <span class="profile-avatar">{{ activeProfile.nickname?.charAt(0) || '童' }}</span>
+          <ProfileAvatar class="profile-avatar" kind="child" :avatar="activeChildAvatar" :nickname="activeProfile.nickname || '童'" />
           <div>
             <strong>{{ activeProfile.nickname || '儿童档案' }}</strong>
             <p>{{ [ageLabels[activeProfile.ageBand], ...(activeProfile.interests || [])].filter(Boolean).join(' · ') }}</p>
           </div>
         </article>
+        <YayaConsentPanel v-if="mode === 'live' && activeProfile" :key="activeProfile.childProfileId" :profile-id="activeProfile.childProfileId" :request="consentRequest" />
         <section class="settings-list">
           <button v-if="mode === 'demo'" class="setting-row" type="button" @click="selectTab('shelf')"><span>我的书架</span><b>{{ shelfBooks.length }} 本 →</b></button>
           <button class="setting-row" type="button" @click="selectTab('growth')"><span>阅读记录</span><b>{{ mode === 'demo' ? `${recordCount} 条 →` : '查看 →' }}</b></button>
-          <a v-if="mode === 'live'" class="setting-row" href="/#account/children">管理儿童档案 →</a>
+          <nav v-if="mode === 'live'" class="mobile-family-links" aria-label="个人中心功能">
+            <a v-for="[key, label, icon] in accountSections" :key="key" class="setting-row" :href="'/?entry=mobile#account/' + key">
+              <span><AccountIcon :name="icon" />{{ label }}</span><AccountIcon name="chevron" />
+            </a>
+          </nav>
           <div v-else class="setting-row"><span>运行模式</span><b>{{ mode === 'demo' ? '原型演示' : '实机接口' }}</b></div>
           <button v-if="!publicSite" class="setting-row" type="button" @click="mode = mode === 'demo' ? 'live' : 'demo'"><span>切换模式</span><b>当前：{{ mode === 'demo' ? '演示' : '实机' }} →</b></button>
         </section>
@@ -637,3 +704,12 @@ function useStoryTemplate(book) { chooseBook(book); startDemo(book) }
     </nav>
   </div>
 </template>
+
+<style scoped>
+.avatar-button:has(> .profile-avatar-art) { padding: 0; }
+.avatar-button > .profile-avatar-art { width: 100%; height: 100%; }
+.mobile-family-links { display: grid; gap: 1px; }
+.mobile-family-links .setting-row { min-height: 48px; text-decoration: none; }
+.mobile-family-links .setting-row span { display: flex; gap: .6rem; align-items: center; }
+.mobile-family-links .setting-row svg { width: 1.15rem; height: 1.15rem; flex: none; }
+</style>
