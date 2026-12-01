@@ -45,6 +45,9 @@
 | API-025 | POST /api/v1/story-generations | 已认证家长 |
 | API-025a | GET /api/v1/story-generations | 已认证家长，仅返回自己名下的原创版本 |
 | API-025b | GET /api/v1/story-generations/{version_id} | 已认证家长，恢复本人待审核原创草稿 |
+| API-025c | POST /api/v1/story-generation-jobs | 家长与 CSRF 校验，持久化快速创作、自由创作或续写任务 |
+| API-025d | GET /api/v1/story-generation-jobs?page=1 | 家长，按新到旧分页读取本人生成任务 |
+| API-025e | GET /api/v1/story-generation-jobs/{job_id} | 家长，读取本人任务进度与结果 |
 | API-026 | POST /api/v1/story-versions/{version_id}/approvals | 已认证家长且草稿归本人 |
 | API-027 | POST /api/v1/admin/storybooks | 内容管理员 |
 | API-028 | PATCH /api/v1/admin/story-versions/{version_id} | 内容管理员 |
@@ -61,6 +64,12 @@
 - 书内明细按最近活动时间、会话 ID 降序排列，保留版本、会话 ID、起止时间、访问页数、模式、状态及持久化小结。承接的历史页不重复计数，仅计入达到会话开始页的实际访问项。旧接口 API-012 仍按会话分页。
 - 两个查询均返回 `data.items/page/pageSize/hasMore`。分组首页另返回 `data.summary`，包括过滤后所有会话、绘本、完成会话、浏览页数、READY 小结和各主题的会话次数。多主题会话可分别计入多个主题。
 - `measuredGoalDays` 按儿童档案和 UTC+8 的会话开始日期计算有完整起止时间的档案日。`goalDaysMet` 统计这些档案日中，会话起止时长之和达到档案当前 `preferredMinutes` 的天数。界面显示的是会话起止时长，不能据此判断实际专注时间。设备本地阅读计划沿用原先的单独存储。
+
+### 异步创作任务
+
+异步接口与 API-025 共用创作参数、摘要和幂等命名空间。新作业或进行中的重复提交返回 202，已结束作业返回 200。相同请求键对应不同参数时返回 409。旧同步接口继续提供原有响应。跨接口重放以前已完成的同步请求会返回原草稿。
+
+列表每页 12 项，返回 `items` 和 `hasMore`。每项包含 `jobId`、`sourceReadingSessionId`、`status`、`phase`、`completedImages`、`newPageCount` 和 `usage`。执行状态为 RUNNING、SUCCEEDED、FAILED 或 UNKNOWN。阶段为 TEXT、IMAGE、FINALIZE 或 DONE。详情在成功时附带经当前归属校验的 `result`，失败或结果未知时附带 `httpStatus` 和安全的 `error` 对象。读其他家庭的详情返回 404。费用和 Token 没有供应商证据时为 null。流程、迁移和故障恢复见[创作工坊持久化任务](workshop-generation-jobs.md)。
 
 ## G04 最小业务接口评审稿
 
