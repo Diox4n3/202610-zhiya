@@ -8,6 +8,8 @@
 
 登录（API-002）后或页面刷新时，客户端通过 `GET /api/v1/auth/sessions/current` 查询当前 Cookie 的身份。家长和管理员返回 `accountId` 与 `role`，儿童仅返回 `role: CHILD` 以恢复交接页。无有效身份返回 401，成功响应使用 `Cache-Control: no-store`。API-003 允许管理员注销当前设备的账号会话。
 
+家长身份还返回布尔字段 `accountDeletionAvailable`。服务启动时校验独立注销日志并完成重放，字段才为真。客户端收到假或旧服务未返回此字段时，隐藏注销表单。提交注销时服务端再次校验独立日志。
+
 管理员工作台通过 `GET /api/v1/admin/story-versions` 分页读取资料库各状态版本，包含正文与全部分支。该查询只对管理员开放，并排除家庭原创绘本。知识列表单独使用 API-029。两个页签均遵循每页最多 50 项的分页规则。
 
 管理中心新增的运营、用户档案、授权、系统查询、管理审计和绘本版本详情的字段与权限，见[管理中心补充 API 契约](admin-console-v1.md#补充-api-契约)。
@@ -19,6 +21,7 @@
 | API-001 | POST /api/v1/auth/registrations | 匿名 |
 | API-002 | POST /api/v1/auth/sessions | 匿名 |
 | API-003 | DELETE /api/v1/auth/sessions/current | 家长、当前受限儿童或内容管理员 |
+| 家庭账号注销 | POST /api/v1/auth/account-deletion | 当前家长会话、CSRF、当前密码、预期账号及二次确认 |
 | API-004 | GET /api/v1/child-profiles | 已认证家长且归本人 |
 | API-005 | POST /api/v1/child-profiles | 已认证家长 |
 | API-006 | PATCH /api/v1/child-profiles/{profile_id} | 已认证家长且归本人 |
@@ -83,6 +86,7 @@
 | --- | --- | --- |
 | API-001 / 002 注册与登录 | `account`、`password` 必填字符串。建议账号去除两端空白后 3～64 字符并保持大小写，密码 8～128 字符且原样提交 | 201，`accountId` |
 | API-003 退出 | 无请求体。家长退出会撤销本机家长登录及该账号名下全部儿童授权，其他设备的家长登录继续有效。儿童退出只撤销当前儿童授权 | 204 |
+| 家庭账号注销 | `expectedAccountId` 为已显示的家长账号正整数，`password` 为当前密码，`confirmation` 固定为 `DELETE_MY_FAMILY`。服务端按当前会话确定归属 | 204 并清理 Cookie。密码错误 401，儿童/管理员或 CSRF 错误 403，身份切换或旧数据涉及其他家庭 409，频率限制 429，持久化依赖故障 503。见[家庭账号注销与恢复策略](guardian-account-deletion.md)。 |
 | API-004 档案列表 | 无请求体 | 200，`items` 为档案对象数组 |
 | API-005 新建档案 | `ageBand`、`preferredMinutes` 必填，`nickname` 和 `interests` 可省略 | 201，档案对象 |
 | API-006 修改档案 | 路径 `profile_id`。至少提供 `nickname`、`ageBand`、`interests`、`preferredMinutes` 之一，省略字段保留原值 | 200，更新后的完整档案对象 |
