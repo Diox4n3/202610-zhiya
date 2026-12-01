@@ -10,11 +10,13 @@
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "mbedtls/platform_util.h"
+#include "sdkconfig.h"
 
 void h08_board_boot(void);
 #ifdef ZHIYA_H08_HAVE_DEMO_CA
@@ -286,6 +288,13 @@ static void command(char *line)
         printf("[H08] wifi=%s ip=%s RSSI=%d retries=%u reason=%u error=%s clock=%s\n",
                device_wifi_state_name(state.state), address, state.rssi, state.retries, state.reason,
                esp_err_to_name(state.error), device_wifi_clock_ready() ? "SYNCED" : "UNSYNCED");
+        // Sample from the diagnostic owner, outside the system event callback.
+        const TaskHandle_t sys_evt = xTaskGetHandle("sys_evt");
+        if (sys_evt) {
+            printf("[H08] sys_evt_stack_low_water=%u B\n", (unsigned)uxTaskGetStackHighWaterMark(sys_evt));
+        } else {
+            puts("[H08] sys_evt_stack_low_water=unavailable");
+        }
         board_4_3c_log_memory();
         return;
     }
@@ -314,6 +323,8 @@ void app_main(void)
         ESP_LOGE("h08", "Diagnostic initialization failed: %s", esp_err_to_name(err));
         return;
     }
+    ESP_LOGI("h08", "sys_evt stack: configured=%u B allocated=%u B",
+             (unsigned)CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE, (unsigned)ESP_TASKD_EVENT_STACK);
     jobs = xQueueCreate(1, sizeof(job_t));
     replies = xQueueCreate(1, sizeof(reply_t));
     if (!jobs || !replies || xTaskCreate(network, "h08_http", 12288, NULL, 4, NULL) != pdPASS) {

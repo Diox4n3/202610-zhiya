@@ -1,6 +1,6 @@
 # H08 Windows 构建与验收
 
-状态为 **NOT_TESTED**（ESP32 Wi-Fi、TLS、触摸并发与运行期内存）。正式设备服务为 **BLOCKED_BY_BACKEND**。测试限自有或获准的私有 2.4 GHz 局域网和本地 DEMO 数据。
+事件栈修复版的实板状态为 **NOT_TESTED**（ESP32 Wi-Fi、TLS、触摸并发与运行期内存）。正式设备服务为 **BLOCKED_BY_BACKEND**。测试限自有或获准的私有 2.4 GHz 局域网和本地 DEMO 数据。
 
 ## 构建
 
@@ -18,7 +18,7 @@ idf.py -B $build -D "SDKCONFIG=$config" -D IDF_TARGET=esp32s3 build
 if ($LASTEXITCODE -ne 0) { throw 'H08 构建失败' }
 ```
 
-带本地 CA 的诊断构建在下方 TLS 步骤创建证书后，把 `-D "ZHIYA_H08_DEMO_CA=$lab\ca.pem"` 传给同一条构建命令。该选项只读取公开 CA 证书。当前本机构建产物目录为 `D:\zhiya-hardware-workspace\temp\h08-pr99-r2-mwyyfhth\h08\build`，配置为同级 `sdkconfig`。
+带本地 CA 的诊断构建在下方 TLS 步骤创建证书后，把 `-D "ZHIYA_H08_DEMO_CA=$lab\ca.pem"` 传给同一条构建命令。该选项只读取公开 CA 证书。首次板测基线的本机构建产物目录为 `D:\zhiya-hardware-workspace\temp\h08-pr99-r2-mwyyfhth\h08\build`，配置为同级 `sdkconfig`。
 
 2026-11-27 的 ESP-IDF v5.5.5 最终构建结果
 
@@ -29,13 +29,22 @@ if ($LASTEXITCODE -ne 0) { throw 'H08 构建失败' }
 
 两个镜像通过 esptool 校验，分区表二进制相同。H08 应用分区剩余约 70%。实际堆余量受 Wi-Fi、TLS、LCD 与任务分配影响，待实板记录。Windows 工具链的构建并发可用 `$env:IDF_PY_BUILD_JOBS='4'` 设置。
 
+## sys_evt 栈溢出复测
+
+- 实测提交 `0a3ec84` 在成功获取 IPv4 后报 `A stack overflow in task sys_evt` 并重启。原 ELF SHA-256 以 `cb2da90d6` 开头。上一次入网报告的 reason=210 对应 SDK 的 `WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY`，该次重连达到上限后 `leave=ESP_OK`。
+- 修复版用新 build 和 sdkconfig 构建，核对 `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096`、`CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144`、`CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y`。使用旧 sdkconfig 时，若事件栈低于 4096，配置阶段应报错。
+- 烧录和监视使用**同一次修复构建**的目录及 ELF。启动时应看到 `sys_evt stack: configured=4096 B allocated=4608 B`。用上次已成功获得 IP 的网络执行 `join`。获取 IPv4 后输入 `status`，应显示 `wifi=IP`、`sys_evt_stack_low_water` 和堆统计，设备应继续响应串口和触摸。
+- 执行一次 `leave`，等 `status` 显示 `STOPPED` 再次 `join`。确认重复取得 IP、低水位可读及无溢出或异常重启。若再次故障，保留完整启动和异常日志并用该次 ELF 解码。
+- 原本地测试叶证书已过期。复测 TLS 前，为已确认的 PC 局域网地址重新签发并使用对应公开 CA 构建。正式服务继续为 `BLOCKED_BY_BACKEND`。
+
 ## 第一步 · 烧录独立诊断
 
-接入 4.3C，确认 Windows 新出现的 USB Serial/JTAG COM 口。退出现有串口监视器。
+接入 4.3C，确认 Windows 新出现的 USB Serial/JTAG COM 口。退出现有串口监视器。使用本轮构建目录和同目录的 ELF。
 
 ```powershell
 $py = 'D:\zhiya-h01-idf-tools\python_env\idf5.5_py3.13_env\Scripts\python.exe'
-Set-Location 'D:\zhiya-hardware-workspace\temp\h08-pr99-r2-mwyyfhth\h08\build'
+$build = Read-Host '输入本轮 H08 固件的 build 目录'
+Set-Location -LiteralPath $build
 [System.IO.Ports.SerialPort]::GetPortNames()
 $port = Read-Host '输入开发板新出现的 COM 口'
 & $py -m esptool --chip esp32s3 -p $port -b 460800 --before default_reset --after hard_reset write_flash '@flash_args'
