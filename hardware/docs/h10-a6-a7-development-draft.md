@@ -18,3 +18,42 @@
 - 浏览器桌面/移动两个隔离环境：短纹核对、丢失签发响应、领取、撤销、切换账号/会话/后台、迟到响应、被动同步零模型/语音调用；检查没有秘密进入 storage/URL/日志/剪贴板，无法阻止系统级截图需用户说明。实际相机扫码未实现。
 - A7 还需：正式代理可信链/访问日志脱敏、审计聚合及保留、失败写事务与备份恢复演练、生产 release 审批、全局并发/限流/性能参数，H08/H11/H12 实板独立验收。禁止用真实儿童数据、真实供应商或生产环境。
 - 本轮未运行代码或测试，所有结果均待 Codex 实测。禁止自动合并、开启设备或进入 H10-B。
+
+## H10-A6/A7 隔离集成验收
+
+- #141 原远程 HEAD `002689c58648571748467200ff7221dda0f937e7`。以两亲合并 `8d3df7ca4eaee41b7e16b6eef643954a61fd0d59` 同步 #140 验收提交 `04b1f5720bd3b74bbb987fb4961e3880471cbb19`。以下测试对应代码提交 `ac4e6b332d1e27d25e94e7b66a6552cc31ba1a4c`。
+- device-sync 的活动配对查询补齐签发账号、固定档案、固定版本和领取时点约束。权限用例覆盖家长本人、他家、管理员、儿童与设备 Bearer。设备来源只增加 `source: DEVICE`，浏览器响应和存储检查覆盖合成一次性码及设备凭证。前后端默认关闭分别复验。
+- A7 覆盖设备和同步错误的缓存头、独立持久读写预算、两次并行转换及第三次拒绝、定时过期和 24 小时保留期、SQLite 备份副本与媒体目录拷贝后的密钥重置。重置后旧令牌、旧翻页重放和旧媒体句柄均拒绝，隔离重新配对不继承旧收据。定时用例推进时钟并触发应用的周期分支。
+- Chrome 158 桌面与 iPhone 13 移动参数各 1 个配对流程通过。独立 HTTPS 回环、虚构家庭、临时 SQLite。覆盖错误短纹、签发、丢响应、查询、过期、设备领取和翻页、撤销、迟到签发响应、页面及账号切换。两端监测窗各有 4 次 GET、0 次 Web 写、0 次模型调用、0 次语音调用。两端各 1 个默认公开构建入口检查通过。后台清除通过浏览器内注入的可见性事件验证，系统原生切后台待实测。
+- 合成 3000×2000、4,997,125 字节 JPEG 的进程内 ASGI 测量各采 12 次。Assignment 中位数 210.12 ms、最大 297.72 ms，媒体中位数 234.18 ms、最大 314.21 ms，输出 JPEG 21,972 字节。生产链路与实板容量尚待测试。
+
+| 完整回归 | 退出码及结果 |
+| --- | --- |
+| 后端、数据库完整 Pytest | 0，1,261 通过和 334 个子测试通过，0 失败、0 跳过 |
+| A1–A7、数据库定向 | 0，90 通过和 106 个子测试通过，0 失败、0 跳过 |
+| A6/A7 复核 | 0，9 通过，0 失败、0 跳过 |
+| H09 | 0，75 个 HTTP 样例、11 条路由、76 个验收编号，另含负控及合同边界 |
+| H05 Mock | 0，43 通过，0 失败、0 跳过 |
+| npm test | 0，38 文件、577 通过，0 失败、0 跳过 |
+| npm run test:mobile | 0，17 通过，0 失败、0 跳过 |
+| npm run build:public | 0，125 模块，生成桌面与移动入口，有大于 500 kB 的构建块警告 |
+| Chrome 隔离桌面、移动 | 各退出 0，各 1 个流程通过 |
+| Chrome 默认公开桌面、移动 | 各退出 0，各 1 个检查通过 |
+| 临时数据库初始化及检查 | 各退出 0，24 张业务表，外键检查通过 |
+| git diff --check | 0，无诊断输出 |
+
+```powershell
+python -B -m pytest -q -p no:cacheprovider -c backend/pytest.ini -n 10 --dist load backend/tests database/tests
+python -B -m pytest -q -p no:cacheprovider -c backend/pytest.ini -n 6 --dist load backend/tests/test_device_a1.py backend/tests/test_device_pairing_draft.py backend/tests/test_device_a2_a3_integration.py database/tests/test_database.py
+python -B -m pytest -q -p no:cacheprovider -c backend/pytest.ini -n 6 --dist load backend/tests/test_device_a2_a3_integration.py -k 'a6 or a7'
+python -B hardware/tests/contract/device-draft/validate_examples.py
+python -B -m unittest discover -s hardware/tests/mock -v
+npm --prefix frontend test
+npm --prefix frontend run test:mobile
+npm --prefix frontend run build:public
+python -B database/init_db.py
+python -B database/init_db.py --check
+git diff --check
+```
+
+本地留存浏览器与媒体脚本及逐命令日志。浏览器日志包含 Windows 回环连接复位和关闭超时提示，最终断言通过。Pytest 保留 Starlette TestClient 弃用警告。摄像头扫码、可信代理和访问日志、审计聚合、生产恢复演练、系统原生切后台、实体手机与实板仍待验收。后续由 ChatGPT 网页端进行独立代码审查。
