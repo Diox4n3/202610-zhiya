@@ -1,11 +1,13 @@
 """DRAFT / 待团队评审 / 未实现. MOCK 样本一致性校验。
 
-2026-12-01, main cf9c405e51bd703e9766bd63a80692eb2f18aa4a, review 86de3770f0f9dc27f4e2989bcdef94c7f7cb077b.
+2026-12-01, main cf9c405e51bd703e9766bd63a80692eb2f18aa4a, review 7def841c27dfd937943d581b2e2dffa540b8f31b.
 DCL-025 / D-HW-03. H00 已合并，H09-01～13 与 H10-A/B 仍待团队批准。
 本工具只读取测试资料，无 HTTP、数据库、固件或供应商调用。
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import re
 from copy import deepcopy
@@ -113,6 +115,17 @@ def reject_constant(value):
     raise ValueError(f"invalid JSON constant: {value}")
 
 
+def load_json_document(path):
+    """Parse the outer examples document with duplicate-key and constant rejection."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        document = json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError(f"invalid top-level JSON document: {exc}") from exc
+    require(isinstance(document, dict), "top-level JSON must be an object")
+    return document
+
+
 def validate_wire(payload, maximum):
     require(0 < len(payload) <= maximum, "JSON wire byte limit exceeded")
     decoded = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant)
@@ -145,6 +158,70 @@ def media_key(value):
 
 def media_path(path):
     return text(path, URL_PATH_MAX) and bool(re.fullmatch(PREFIX + ROUTES["media"][1], path))
+
+
+BASE64URL_TAIL_CHARS = set("AEIMQUYcgkosw048")
+
+
+def decode_base64url_32(value, label):
+    """Strict 32-byte, 43-char, unpadded Base64URL with canonical tail bits."""
+    require(isinstance(value, str) and len(value) == 43 and "=" not in value,
+            f"{label}: must be 43 unpadded Base64URL characters")
+    require(re.fullmatch(r"[A-Za-z0-9_-]{43}", value), f"{label}: invalid Base64URL alphabet")
+    require(value[-1] in BASE64URL_TAIL_CHARS, f"{label}: non-canonical tail bits")
+    raw = base64.urlsafe_b64decode(value + "=")
+    require(len(raw) == 32, f"{label}: must decode to exactly 32 bytes")
+    canonical = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    require(canonical == value, f"{label}: non-canonical Base64URL")
+    return raw
+
+
+def require_invalid_base64url(value, label):
+    try:
+        decode_base64url_32(value, label)
+    except ValueError:
+        return
+    raise ValueError(f"{label}: invalid vector was accepted")
+
+
+def validate_encoding_vectors(document):
+    vectors = document.get("encodingVectors")
+    require(isinstance(vectors, list) and len(vectors) == 2, "encodingVectors must contain two independent vectors")
+    ids = set()
+    for vector in vectors:
+        exact(vector, "id", "secretHex", "deviceProof", "deviceCommitment", "commitmentSha256Hex")
+        require(text(vector["id"], 64) and vector["id"] not in ids, "duplicate or invalid encoding vector ID")
+        ids.add(vector["id"])
+        raw = bytes.fromhex(vector["secretHex"])
+        require(len(raw) == 32, f"{vector['id']}: secretHex must be 32 bytes")
+        proof = decode_base64url_32(vector["deviceProof"], f"{vector['id']}: deviceProof")
+        commitment = decode_base64url_32(vector["deviceCommitment"], f"{vector['id']}: deviceCommitment")
+        require(proof == raw, f"{vector['id']}: proof does not encode the raw secret")
+        require(hashlib.sha256(raw).digest() == commitment,
+                f"{vector['id']}: commitment does not match SHA-256(secret)")
+        require(hashlib.sha256(raw).hexdigest() == vector["commitmentSha256Hex"],
+                f"{vector['id']}: commitmentSha256Hex mismatch")
+        require(vector["deviceProof"] != vector["deviceCommitment"],
+                f"{vector['id']}: proof and commitment unexpectedly equal")
+        # Case sensitivity: a case-flipped character must decode to different bytes and fail the digest.
+        proof_text = vector["deviceProof"]
+        index = next((i for i, ch in enumerate(proof_text) if ch.isalpha()), None)
+        require(index is not None, f"{vector['id']}: vector lacks an alphabetic case probe")
+        flipped = proof_text[:index] + (proof_text[index].lower() if proof_text[index].isupper() else proof_text[index].upper()) + proof_text[index + 1:]
+        require(flipped != proof_text, f"{vector['id']}: case probe did not change")
+        flipped_raw = base64.urlsafe_b64decode(flipped + "=")
+        require(len(flipped_raw) == 32, f"{vector['id']}: case variant did not decode to 32 bytes")
+        require(flipped_raw != raw, f"{vector['id']}: Base64URL is not case-sensitive")
+        require(hashlib.sha256(flipped_raw).digest() != commitment,
+                f"{vector['id']}: case variant incorrectly matched commitment")
+        # Tail/padding/short variants must fail canonical decoding.
+        bad_tail = proof_text[:-1] + ("9" if proof_text[-1] != "9" else "8")
+        require_invalid_base64url(bad_tail, f"{vector['id']}: bad-tail")
+        require_invalid_base64url(proof_text[:-1], f"{vector['id']}: 42-char")
+        require_invalid_base64url(proof_text + "=", f"{vector['id']}: padded")
+    require(vectors[0]["deviceCommitment"] != vectors[1]["deviceCommitment"],
+            "encoding vectors must have distinct commitments")
+    return len(vectors)
 
 
 def validate_request(operation, request, actor):
@@ -370,7 +447,9 @@ def validate_case(case, matrix_ids):
         must_retry_after = code in {"RATE_LIMITED", "REQUEST_IN_PROGRESS"}
         transient_read = status == 503 and request["method"] == "GET"
         retryable = must_retry_after or transient_read
-        has_retry_after = must_retry_after or (transient_read and "headers" in response)
+        has_retry_after = must_retry_after or (
+            transient_read and "Retry-After" in response.get("headers", {})
+        )
         exact(response, "status", "json", "headers")
         exact(response["headers"], "Cache-Control", *(("Retry-After",) if has_retry_after else ()))
         exact(response["json"], "error", "requestId")
@@ -380,7 +459,9 @@ def validate_case(case, matrix_ids):
                 and error["retryable"] is retryable, "error envelope mismatch")
         require(response["headers"]["Cache-Control"] == "private, no-store", "error response could be cached")
         if has_retry_after:
-            require(re.fullmatch(r"[1-9][0-9]*", response["headers"]["Retry-After"]), "invalid Retry-After")
+            require(isinstance(response["headers"].get("Retry-After"), str)
+                    and re.fullmatch(r"[1-9][0-9]*", response["headers"]["Retry-After"]),
+                    "invalid Retry-After")
     if "json" in response:
         validate_wire(wire_bytes(response["json"]), RESPONSE_JSON_MAX)
         request_id = response["json"]["requestId"]
@@ -759,9 +840,10 @@ def validate_document(document, acceptance_text, check_negatives=True):
     require(document["baselineMain"] in acceptance_text and document["date"] in acceptance_text,
             "baseline or date mismatch")
     validate_dto_boundaries(document)
-    require(document["reviewBaseline"] == "86de3770f0f9dc27f4e2989bcdef94c7f7cb077b"
+    require(document["reviewBaseline"] == "7def841c27dfd937943d581b2e2dffa540b8f31b"
             and document["h08DtoBaseline"] == "26a450b18f295cc8a51b2a5e5f2fb1c494d3351d",
             "missing fourth-review baselines")
+    encoding_vectors = validate_encoding_vectors(document)
     identifiers = re.findall(r"^\| ([A-Z]\d{2}) ", acceptance_text, flags=re.MULTILINE)
     matrix_ids = set(identifiers)
     require(len(matrix_ids) == len(identifiers), "duplicate acceptance identifier")
@@ -795,6 +877,7 @@ def validate_document(document, acceptance_text, check_negatives=True):
         "visibility": len(visibility), "boundaries": len(boundaries),
         "capabilities": len(document["capabilitySnapshotExamples"]), "histories": len(histories),
         "traces": len(traces), "web_denials": len(web_denials), "negatives": negatives,
+        "encoding_vectors": encoding_vectors,
     }
 
 
@@ -805,7 +888,7 @@ def main():
     parser.add_argument("--materialize-negative", type=Path,
                         help="write mutated negative copies outside the repository for independent re-checking")
     args = parser.parse_args()
-    document = json.loads(args.examples.read_text(encoding="utf-8"))
+    document = load_json_document(args.examples)
     acceptance_text = args.acceptance.read_text(encoding="utf-8")
     stats = validate_document(document, acceptance_text)
     if args.materialize_negative:
@@ -815,7 +898,8 @@ def main():
           f"{stats['acceptance']} acceptance IDs, {stats['visibility']} visibility, "
           f"{stats['boundaries']} DTO boundaries, {stats['capabilities']} capability, "
           f"{stats['histories']} history, {stats['traces']} execution traces, "
-          f"{stats['web_denials']} Web consent denials and {stats['negatives']} negative controls.")
+          f"{stats['web_denials']} Web consent denials, {stats['encoding_vectors']} encoding vectors "
+          f"and {stats['negatives']} negative controls.")
 
 
 if __name__ == "__main__":

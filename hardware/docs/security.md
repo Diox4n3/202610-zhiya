@@ -1,6 +1,6 @@
 # H09 设备授权与安全评审
 
-> **DRAFT / 待团队评审 / 未实现** · 2026-12-01 · main `cf9c405e51bd703e9766bd63a80692eb2f18aa4a` · PR #100 HEAD `86de3770f0f9dc27f4e2989bcdef94c7f7cb077b`
+> **DRAFT / 待团队评审 / 未实现** · 2026-12-01 · 审查基线 main `cf9c405e51bd703e9766bd63a80692eb2f18aa4a` · PR #100 HEAD `7def841c27dfd937943d581b2e2dffa540b8f31b`
 >
 > DCL-025 / D-HW-03。H00 已合并，设备授权与第三、四轮新增行为仍待批准。适用于可选硬件扩展 E。候选细节见 [H09 接口草案](../../docs/design/hardware-api-contract-draft.md)。第四轮按 R01～R13 收敛身份、秘密、限流、不可逆撤销、来源、保留、清理与近期认证候选；未获得组长签字，不构成正式协议或 H10 实施批准。
 
@@ -26,7 +26,7 @@
 | 随机不透明 token（推荐） | 一次下发，持久层存有域隔离的 token 摘要，随机源供给高熵 token；每次查授权行及实时上游，立即停用后续请求。支持多进程一致，需上游 DB 就绪。日志、URL、错误、浏览器存储中无 token。 |
 | 签名 token | 验签能独立确认签发，但实时撤销仍需检查授权行/版本或拒绝列表，还需签名密钥轮换、受众与时钟治理。仅依靠短期过期不能满足解绑。 |
 
-建议配对码 8 位、有效期 120 秒，任一授权 15 分钟，最终期限取授权、会话、签发 Web 会话、适用 grant 和其他上游有效期中最早者。可讨论每配对最多 5 次失败、每来源 10 次/分钟、每家长 5 次签发/分钟和服务级限额，结合代理、设备与家庭测试后再定。失败计数达到上限取消 pending；为降低恶意耗尽，记录候选计数策略，未知码及错设备应共享公开失败形态。短码经加密随机源生成，服务端只存独立作用域密钥的校验摘要。**第四轮候选**：签发要求 `auth_sessions.authenticated_at` 非空且 5 分钟内真实认证；撤销只要求本人 Cookie + CSRF，不要求近期认证；两项均待安全负责人签字，严格备选保留 5 分钟重认证和 `REAUTH_REQUIRED`。有效期、码长、速率、首发证据和具体存储方式均待批准。无需常驻 refresh token。续期由家长按新代次再次确认，旧授权先到期或撤销，无并行有效窗口；终态不可复活。
+建议配对码 8 位、有效期 120 秒，任一授权 15 分钟，最终期限取授权、会话、签发 Web 会话、适用 grant 和其他上游有效期中最早者。可讨论每配对最多 5 次失败、每来源 10 次/分钟、每家长 5 次签发/分钟和服务级限额，结合代理、设备与家庭测试后再定。失败计数达到上限取消 pending；为降低恶意耗尽，记录候选计数策略，未知码及错设备应共享公开失败形态。短码经加密随机源生成，服务端只存独立作用域密钥的校验摘要。**第四轮候选**：签发要求 `auth_sessions.authenticated_at` 非空且 `0 <= now - authenticated_at <= 300000` ms；撤销只要求本人 Cookie + CSRF，不要求近期认证；两项均待安全负责人签字，严格备选保留同一近期认证条件和 `REAUTH_REQUIRED`。有效期、码长、速率、首发证据和具体存储方式均待批准。无需常驻 refresh token。续期由家长按新代次再次确认，旧授权先到期或撤销，无并行有效窗口；终态不可复活。
 
 本机在 claim 后及时清除配对秘密与码，token 首发仅放 RAM，重启后重新配对。设备不保存家长账号、口令、Cookie、CSRF 或云模型 API Key。NVS 可用于经评审的非秘密设置和可重置安装标识。若日后支持持久 token，须另评审 NVS 加密与密钥保护、不使用明文故障转储、擦除残留和复位流程。NVS 加密保护写入的条目，Flash 加密保护外部闪存读取，Secure Boot 验证固件来源，调试口限制及签名/升级保护各有职责。当前源码审查未取得样机上这些保护实际开启的证据；默认按缺少抗物理提取保护评估。本阶段保留现有分区和启动配置。H08 必须证明证书链与服务域名校验、可信时钟、请求取消及错误处理。断网或校验失败时阻断私有操作，设备不可切换明文连接。
 
@@ -38,7 +38,7 @@
 4. 读写核对当前页、操作及修订。图片只限当前页，音频只限已校验的页或本次到页的合规事件。任何媒体句柄和收据读取都经过同一检查。设备审计使用已认证主体系，跨家庭和不存在使用同样 404，终止或无效凭证统一 401。
 5. 写入占位和最终提交时均复核。无效或不可用依赖时拒绝，不以缓存许可、客户端时钟或重试键补足授权。
 
-## 第四轮安全收敛（R01–R13）
+## 第四轮安全收敛与 v4.1 收尾（R01–R13）
 
 ### 身份与主体隔离（R01/R08）
 
@@ -49,43 +49,45 @@
 
 ### 秘密、编码与限流（R02/R03/R09）
 
-- 配对秘密 32 字节 CSPRNG；`deviceCommitment = Base64URL(SHA-256(raw secret))`（43 字符，无填充），`deviceProof = Base64URL(raw secret)`（43 字符）。严格校验长度、字符集、无 `=`、规范解码 32 字节；拒绝长短变体、URL 编码、二次编码和大小写混写。
+- 配对秘密 32 字节 CSPRNG；`deviceCommitment = Base64URL(SHA-256(raw secret))`（43 字符，无填充），`deviceProof = Base64URL(raw secret)`（43 字符）。严格校验长度、字符集、无 `=`、规范解码 32 字节；Base64URL 区分大小写，不得做大小写折叠；拒绝长短变体、URL 编码、二次编码或填充。HTTP 样例保留 MOCK 占位符，校验器另用独立虚构向量实际验证 32 字节、43 字符、规范尾部位、无填充、大小写敏感及 commitment/proof 摘要匹配；不得用占位符替换失败冒充编码验证。
 - 一次性码 8 位数字串，保留前导零，120 秒；服务端用独立用途 HMAC 保存查找摘要，禁止低熵码普通 SHA-256 裸哈希。设备 token 32 字节随机、只发一次、只存 RAM；服务端存独立用途摘要。秘密、码、proof、token 不入日志、URL、Git、Flash/NVS/SD、浏览器持久存储；密钥由服务端安全环境变量提供，缺配置失败关闭。
-- 短纹候选固定算法：`SHA-256(UTF-8(deviceCommitment))` 前 8 个小写十六进制字符，展示为 `XXXX-XXXX`；只用于现场核对，不替代完整承诺、不作凭证。二维码只含协议版本、公开 `deviceId`、承诺；桌面可粘贴完整公开配对串，移动端扫码；禁止共享剪贴板、URL 参数、跨账号临时状态和把码/token/proof 放进二维码。
+- 短纹候选固定算法：`SHA-256(UTF-8(deviceCommitment))` 前 8 个小写十六进制字符，展示为 `XXXX-XXXX`；只用于现场核对，不替代完整承诺、不作凭证。公开配对串只允许 `ZYPAIR/1:<deviceId>:<deviceCommitment>[:<shortCode>]`，版本段精确匹配 `ZYPAIR/1`、字段数 3 或 4、短纹若存在为 `XXXX-XXXX`；版本/结构错误统一 422，不降级旧版本。二维码可省略短纹，桌面可粘贴完整公开串；公开串不是秘密，但设备原始秘密、proof、Bearer、一次性领取码不得进入 URL、剪贴板、二维码、日志或跨账号状态。
 - 限流候选：每来源 10 次领取/分钟、每家长 5 次签发/分钟、每 pending 5 次失败、服务级预算；来源只取可信代理链，不信任任意 `X-Forwarded-For`。未知码/过期/已消费/错证明统一 404，限流统一 429 + `Retry-After`，不泄露命中。错误证明不能让知道码的旁观者无限锁死合法配对；计数、取消 pending、恢复策略待批，必须测试合法用户被阻断与恢复。
-- 近期认证：现行 `auth_sessions` 无 `authenticated_at`；H10-A 候选增量 nullable 毫秒字段，登录/解锁写真实 `now`。签发要求 5 分钟内真实认证，旧记录 `NULL` 必须重登，禁止用 `expires_at`/Cookie/客户端时间伪造。撤销候选只要求本人 Cookie + CSRF + 所有权，不要求近期认证；严格备选保留 5 分钟重认证。两项均为待批变更，安全签字前按严格方案或保持关闭。
+- 近期认证：现行 `auth_sessions` 无 `authenticated_at`；H10-A 候选增量 nullable 毫秒字段，登录/解锁写真实 `now`。签发要求 `authenticated_at` 非空且 `0 <= now - authenticated_at <= 300000` ms（含 300000；300001、未来时间和 NULL 均拒绝），旧记录 `NULL` 必须重登，禁止用 `expires_at`/Cookie/客户端时间伪造。撤销候选只要求本人 Cookie + CSRF + 所有权，不要求近期认证；严格备选保留同一近期认证条件。两项均为待批变更，安全签字前按严格方案或保持关闭。
 
 ### 不可逆终止、epoch 与授权不可复活（R05）
 
-- 状态只允许 `PENDING → ACTIVE → EXPIRED/REVOKED`，终态不可再激活。家长撤销、自然到期、原签发 Web session 注销/失效、会话结束/删除、档案删除、内容撤回、设备功能关闭、密钥轮换或安全事件都使代次终止。
-- 候选持久机制：`device_pairings` 保存 `generation`、`terminal_at`、`terminal_reason`、`auth_epoch`；全局 `device_auth_state.auth_epoch` 在功能关闭/密钥轮换/安全事件时递增。token/收据携带 epoch，不匹配统一 401。SQL 只允许 `PENDING→ACTIVE`、`ACTIVE→EXPIRED/REVOKED`，不存在终态→ACTIVE 的更新路径。
-- 关闭设备功能、上游注销、版本撤回或内容恢复后，即使重新开启、重新登录、恢复配置或重新授权同一家庭，旧代次/旧 token/旧收据/旧媒体也不得复活；只能建立新代次和新 epoch。重启只恢复已合法提交的业务事实，不恢复设备授权。
+- 状态只允许 `PENDING→ACTIVE`、`PENDING→EXPIRED`、`PENDING→REVOKED`、`ACTIVE→EXPIRED`、`ACTIVE→REVOKED`；`EXPIRED/REVOKED` 是终态，终态不可再激活，也不存在终态→同代次重签路径。`PENDING→EXPIRED`（码未领取过期）与 `PENDING→REVOKED`（领取前家长取消/上游失效）都必须释放设备/会话槽；`ACTIVE→EXPIRED` 使 Bearer 立即失效。
+- 权威触发必须持久化，不能只靠设备下一次请求：`story_versions.status` 变为 `WITHDRAWN`、原签发 `auth_sessions` 的 `revoked_at` 非空/被删除、`reading_sessions` 结束/删除、`child_profiles` 删除、`ZHIYA_DEVICE_API_ENABLED` 由开启变关闭，都要在权威业务事务内或提交后立即执行的持久 hook 中先写目标代次 `REVOKED`/全局 epoch，再提交或对外生效。跨服务 hook 必须由权威事务写入的持久 outbox/同事务更新驱动；hook 未完成时目标代次一律拒绝新请求并失败关闭，后台重试/补偿，不能留下可继续使用的旧授权窗口。版本撤回后再恢复、session 重登、功能再开启都不是重新授权；设备在这段时间零请求也必须已失效。恢复只能新建配对代次。
+- 候选持久机制：`device_pairings` 保存 `generation`、`terminal_at`、`terminal_reason`、`auth_epoch`；全局 `device_auth_state.auth_epoch` 在功能关闭/密钥轮换/安全事件时递增。token/收据携带 epoch，不匹配统一 401。单代次 `REVOKED` 与全局 epoch 必须并用：前者精确终止目标代次，后者用于全量失效，不能只靠其中一种。SQL 只允许上述五条状态迁移，不存在终态→ACTIVE 的更新路径。
+- 关闭设备功能、上游注销、版本撤回或内容恢复后，即使重新开启、重新登录、恢复配置或重新授权同一家庭，旧代次/旧 token/旧收据/旧媒体也不得复活；只能建立新代次和新 epoch。重启只恢复已合法提交的业务事实；若终态、epoch 或密钥版本不可判定则失败关闭（401/503），不签新凭证。密钥轮换后旧 epoch 的 token/receipt 不得回退兼容。备份恢复若 epoch/终态水位低于当前权威水位，必须失败关闭并强制重配，不得把旧备份当作重新授权。
 - 默认关闭候选 `ZHIYA_DEVICE_API_ENABLED=false`（实际名称按仓库规范）；关闭时不注册路由（404/405）或使旧 token 因 epoch 失效，不产生业务副作用。重新启用前必须确认旧代次已吊销、epoch 已递增；不得用重启清除已提交事件。
 
 ### 幂等、来源与删除（R02/R04/R06）
 
 - 现行 `interaction_events` 唯一键 `(session_id, request_key)`、`request_executions` 唯一键 `(scope_type, scope_id, client_request_id)` 且 scope 仅 `SESSION_EVENT/STORY_GENERATION/SESSION_CREATE`，均未隔离设备。设备不得复用这两个键作为收据。
-- 设备原键按 `pairing_id` 代次独立持久化：`device_event_receipts` 唯一 `(pairing_id, client_event_id)`，保存规范摘要、最小结果、内部事件 ID、revision。原键跨代次不命中；跨主体回读统一 404。服务端内部事件键用 32 字节随机值或等强值，插入前在 `(session_id, request_key)` 下检查与 Web 客户端键碰撞，碰撞有限重试后返回泛化 409。内部键**不得**作为 Web 幂等收据或 `request_executions.client_request_id`。
+- 设备原键按 `pairing_id` 代次独立持久化：`device_event_receipts` 唯一 `(pairing_id, client_event_id)`，保存规范摘要、最小结果、内部事件 ID、revision。**新配对代次使用相同字符串 `clientEventId` 必须按独立首次事件处理并允许 201**，不得搜索/复用旧代次收据或误判 409/200；只有读取其他代次旧收据才统一 404。服务端内部事件键用 32 字节随机值或等强值，插入前在 `(session_id, request_key)` 下检查与 Web 客户端键碰撞，碰撞有限重试后返回泛化 409。内部键**不得**作为 Web 幂等收据或 `request_executions.client_request_id`。
 - 设备不插入可被 Web 查询的设备专属 `SESSION_EVENT` 收据；如采用隔离方案，Web 用相同内部键查询不得泄露、不得额外写入、不得 500。Web 恶意提交恰好相同内部键时，唯一约束只允许一方提交，另一方得到泛化 `IDEMPOTENCY_CONFLICT`/`SESSION_CONFLICT`。
 - 设备翻页首次 201、同键成功重放 200；重放不新增事件。事务顺序为写锁内重核 DevicePrincipal → 查 `(pairing_id, client_event_id)` 收据与摘要 → 比较 revision → 写事件/revision/来源/收据。先查收据再比较 revision，避免旧成功被误判 409。
 - 来源标记 `device_event_origins` 候选以 `interaction_event_id` 为 FK，记录 `pairing_generation` 和最小来源，随事件删除；`device_event_receipts` 可在 24 小时后清理，但来源提示仍由事件/来源表恢复。API-013 家长侧只追加可选“设备翻页”提示，CHILD 投影不变；不得把设备来源写成儿童发言或模型历史。
-- `cleanup.delete_session_rows` 现行只删 `event_evidence`、`interaction_events`、`reading_reports`、`request_executions`、`reading_sessions` 并清空版本来源；`profiles.delete_profile` 现行只删会话、`child_grant_books`、`child_grants`、档案。H10 必须扩展二者，删除顺序候选：设备收据/来源 → 配对 → 事件 → 请求执行 → 报告 → 会话；档案删除另删该档案全部配对、收据、来源、限流与审计行。终态元数据/重放证据最多 24 小时且无秘密；会话/档案删除优先隐私清理。删除后不得保留完整设备身份、密钥或儿童关联。
+- H10 必须**扩展现有** `cleanup.delete_session_rows`，不能用一个不完整的设备删除顺序替换它。设备表前置：`device_event_receipts` → `device_event_origins` → `device_pairings`；随后保留原函数既有顺序与条件：`event_evidence` → `interaction_events` → `reading_reports` → `request_executions`（`session_id = ? OR source_reading_session_id = ? OR (scope_type = 'SESSION_CREATE' AND json_extract(response_body, '$.data.readingSessionId') = ?)`）→ `story_versions` 续写来源清理（`DRAFT`/`PENDING_REVIEW` 转 `CHECK_FAILED`，清空 `source_version_id`、`source_session_id`、`source_revision`、`source_page_no`、`resume_page_no`、`source_visited_pages_json`）→ `reading_sessions`。`profiles.delete_profile` 复用同一扩展，并在删除 grants/档案前完成会话清理；不得只删会话留下配对/收据/来源，也不得保留完整设备身份、密钥或儿童关联。终态元数据/重放证据最多 24 小时且无秘密；会话/档案删除优先隐私清理。
 
 ### 当前访页媒体与 JPEG（R07）
 
 - A 图片只允许同授权代次、固定会话/版本、当前访页的已验证不可变资源。资源键候选为 HMAC 不透明句柄或数据库随机引用，绑定 `(pairing_generation, session_id, version_id, page_no, page_event_id)`，不绑定仅页码；固定域分离、规范编码、时效、常量时间验证、密钥轮换。不得把儿童/家长明文 ID 放入可解码引用。句柄泄露不等于访问权，必须 Bearer 再核验；错目标 404、撤销后 401。重复轮询同一访页不得无界建库行。
 - 设备固定 RGB Baseline JPEG，候选最大 400×300、等比不裁切、压缩 ≤256 KiB。由已核验固定快照转换；限制源像素/字节/并发/缓存；缺图或不可投影用 `null` 占位；依赖故障 503。**禁止**返回 PNG/WebP/未受控原图，禁止复用 Web `delivery_image` 的 WebP/原图回退。响应 `Content-Type: image/jpeg`、`private, no-store`、`X-Content-Type-Options: nosniff`；反代/审计不记原始 key。转换在短事务外，首字节前复核，已发字节不可撤回。H12 实板确认上限、颜色、PSRAM、缓存和解码后才最终开放。
+- 合同校验只验证 `Content-Type: image/jpeg` 和响应头的静态 MIME 声明，不验证 JPEG 字节、实际解码、400×300 尺寸、RGB 颜色、≤256 KiB 压缩体或实板显示。H12 必须独立实测；未实测前不得把 MIME 校验写成 JPEG 编码或实板验收通过。
 
 ### 错误响应与信息泄漏（R10）
 
 - 设备错误统一使用稳定 `code` 与状态映射：缺失/无效/过期/epoch 不匹配 token 均为 401 `AUTH_REQUIRED`；已认证但无该代次/范围/能力为 403；跨家庭、已删除、不可见资源与不存在的资源统一 404 `RESOURCE_NOT_FOUND`，不得用 403 枚举他人家庭或配对代次。
-- 所有错误响应 `Cache-Control: private, no-store`，不包含 token、proof、配对码、承诺原值、SQL/堆栈、内部表名或儿童/家长明文标识；429 必带 `Retry-After`；503 与 504 区分“依赖不可用”和“结果未知”，不得把未知结果伪装成成功或可安全重放。
-- `examples.json`、`acceptance.md` 和 `validate_examples.py` 的错误码、状态、`Retry-After`、缓存头和负向变体必须一致；13 个负向控制必须全部被拒。该一致性只证明合同样例自洽，不等于真实认证、数据库事务、限流、隐私删除或实板安全验收通过。
+- 所有错误响应 `Cache-Control: private, no-store`，不包含 token、proof、配对码、承诺原值、SQL/堆栈、内部表名或儿童/家长明文标识；429 `RATE_LIMITED` 与 409 `REQUEST_IN_PROGRESS` 必须带合法 `Retry-After`；GET 503 `DEPENDENCY_UNAVAILABLE` 的 `Retry-After` 可选，若出现必须为合法正整数；503 与 504 区分“依赖不可用”和“结果未知”，不得把未知结果伪装成成功或可安全重放。
+- `examples.json`、`acceptance.md` 和 `validate_examples.py` 的错误码、状态、`Retry-After`、缓存头和负向变体必须一致；15 个负向控制必须全部被拒（其中 429/409 缺 `Retry-After` 必拒，503 无 `Retry-After` 必须接受为合法正例）。`examples.json` 最外层解析还必须拒绝重复键和 `NaN`/`Infinity` 等非法常量。该一致性只证明合同样例自洽，不等于真实认证、数据库事务、限流、隐私删除或实板安全验收通过。
 
 ### 双端同步与硬截止（R12/R13）
 
 - 设备前台每 3 秒 `GET assignment`，单次总截止 3 秒（含重试），单在途；claim 成功、前台恢复、重连、写结果/冲突后立即读取。Web 配对活动期每 3 秒**被动**读 API-013，单在途、合并 revision、不覆盖未确认本地写；轮询不得自动引导、追问、STARTED、付费或重复事件，家长显式操作不变。
-- 撤销发现目标 ≤7 秒（3 秒轮询 + 3 秒请求 + 1 秒 UI）；硬截止取最近有效 assignment 发起单调时刻 + 8 秒与 token 到期的较早者。坏包、DNS/TLS/时钟、超时、503、422 立即隐藏；Wi-Fi/health/媒体成功/旧 revision/迟到响应不续期。媒体占网络也不能阻止屏幕清除，需独立计时和 LVGL 刷新实测。恢复必须隐藏后新发起的有效 assignment；401/过期清全部，禁止离线补写/私有持久化。
+- 撤销发现目标 ≤7 秒（3 秒轮询 + 3 秒请求 + 1 秒 UI）；硬截止取最近有效 assignment 发起单调时刻 + 8 秒与 token 到期的较早者。坏包、DNS/TLS/时钟、超时、503、422 立即隐藏；Wi-Fi/health/媒体成功/旧 revision/迟到响应不续期。媒体占网络也不能阻止屏幕清除，需独立计时和 LVGL 刷新实测。恢复必须隐藏后新发起的有效 assignment；401/过期清全部，禁止离线补写/私有持久化。断线 RAM 最多保留一个不含阅读正文的待确认结构，字段固定为 `clientEventId`、规范原请求体、`expectedRevision`、`pairing_generation`；不得扩展为离线队列，不得重启自动补发，只允许在授权有效且原键/原体/原 revision/原代次完全一致时有界同键恢复。
 
 ### B 独立关口（R11）
 
@@ -113,7 +115,7 @@ A 不派发任何 AI/语音供应商调用。B 未来入库设备 ASK 必须分�
 
 ## 撤销、并发与数据处理
 
-- 家长解绑、本次有效期截止、签发 Web 会话注销/失效、账号失去家长角色、档案删除、会话结束/删除/换版本、版本撤回及适用 grant 失效立即影响授权。可选数据库维护回写终态，安全判断依赖权威实时条件。设备丢失由家长按会话撤销；另一家庭的新配对不能覆盖旧代次。撤销提交后领取、续借、原键重放和新媒体访问都要拒绝。
+- 家长解绑、本次有效期截止、签发 Web 会话注销/失效、账号失去家长角色、档案删除、会话结束/删除/换版本、版本撤回及适用 grant 失效立即影响授权。**终态回写不是可选或懒执行**：版本撤回、原签发 session 失效、会话终止、档案删除、功能关闭在权威状态变化的同一事务/提交后持久 hook 内置 `REVOKED` 或递增全局 epoch；即使设备在这段时间零请求、撤回后内容又恢复，旧代次也不得复活。设备丢失由家长按会话撤销；另一家庭的新配对不能覆盖旧代次。撤销提交后领取、续借、原键重放和新媒体访问都要拒绝。单代次终态与全局 epoch 必须并存，重启/密钥轮换/备份恢复不得回退。
 - 终态不可逆：`EXPIRED/REVOKED` 及功能关闭、密钥轮换、安全事件后的旧代次不得因重登、恢复配置、重新开启、重新授权同家庭或内容恢复而回到 `ACTIVE`。候选以 `device_pairings.generation/auth_epoch` 与全局 `device_auth_state.auth_epoch` 持久判定；旧 token、旧收据、旧媒体一律 401/404。重启只恢复合法业务事实，不恢复授权。
 - SQLite 候选使用一致写锁与条件更新。撤销先提交时，在途写入应拒绝且无新增记录；写入先提交时，既有事件保留供家长核对，向设备回传或续读前复核认证。ASR/TTS/Agent 复核于供应商提交之前及结果保存/返回前。撤销时尽力取消还在执行的请求并丢弃未交付结果。已到供应商的请求可能计费，已开始传输的响应可能有字节在途；服务端在首字节前复核，后续中断能力及分块策略由 H10/H12 验收。
 - 单会话一个有效设备授权，同安装标识跨会话同样只占一个槽。Web 可并行写，事务按权威 revision 竞争。设备原键按配对代次独立收据，内部事件键不得作为 Web 收据；设备不冒用 Web principal。领取与撤销、同键 payload 变化、在途过期和跨家庭争用须有定向竞态测试。详见 [合同草案](../../docs/design/hardware-api-contract-draft.md)。

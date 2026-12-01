@@ -859,6 +859,30 @@
       }
     },
     {
+      "id": "poll-service-unavailable-no-retry",
+      "matrix": "L04",
+      "operation": "assignment",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/devices/me/assignment",
+        "auth": "DEVICE_BEARER"
+      },
+      "response": {
+        "status": 503,
+        "json": {
+          "requestId": "mock-request-poll-service-unavailable-no-retry",
+          "error": {
+            "code": "DEPENDENCY_UNAVAILABLE",
+            "message": "业务服务暂不可用",
+            "retryable": true
+          }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
       "id": "poll-body-unsupported",
       "matrix": "R03",
       "operation": "assignment",
@@ -2263,8 +2287,24 @@
       }
     }
   ],
-  "reviewBaseline": "86de3770f0f9dc27f4e2989bcdef94c7f7cb077b",
+  "reviewBaseline": "7def841c27dfd937943d581b2e2dffa540b8f31b",
   "h08DtoBaseline": "26a450b18f295cc8a51b2a5e5f2fb1c494d3351d",
+  "encodingVectors": [
+    {
+      "id": "v41-vector-a",
+      "secretHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "deviceProof": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "deviceCommitment": "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0",
+      "commitmentSha256Hex": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
+    },
+    {
+      "id": "v41-vector-b",
+      "secretHex": "f0e1d2c3b4a5968778695a4b3c2d1e0f00112233445566778899aabbccddeeff",
+      "deviceProof": "8OHSw7Sllod4aVpLPC0eDwARIjNEVWZ3iJmqu8zd7v8",
+      "deviceCommitment": "1U1lyAgM_pVSH7VGw64Kuc0XHxEeRUoFqCbWhfg71Ac",
+      "commitmentSha256Hex": "d54d65c8080cfe95521fb546c3ae0ab9cd171f111e454a05a826d685f83bd407"
+    }
+  ],
   "draftLimits": {
     "pageTextBytes": 768,
     "mediaKeyBytes": 256,
@@ -3091,6 +3131,20 @@
       "path": "/response/headers/Retry-After",
       "delete": true,
       "reason": "429 必须带 Retry-After"
+    },
+    {
+      "id": "neg-409-missing-retry-after",
+      "target": "paid-ask-running",
+      "path": "/response/headers/Retry-After",
+      "delete": true,
+      "reason": "409 REQUEST_IN_PROGRESS 必须带 Retry-After，不能依赖客户端固定退避"
+    },
+    {
+      "id": "neg-503-bad-retry-after",
+      "target": "poll-service-unavailable",
+      "path": "/response/headers/Retry-After",
+      "value": "later",
+      "reason": "GET 503 的 Retry-After 可选，但出现时必须是正整数秒"
     }
   ]
 }
