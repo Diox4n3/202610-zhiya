@@ -2,10 +2,10 @@
   "status": "DRAFT / 待团队评审 / 未实现",
   "namespace": "draft.device-authorization",
   "sampleData": "MOCK",
-  "baselineMain": "cd9640aa6b62d7ac46c4649059f62b6db2bcd854",
-  "date": "2026-11-30",
+  "baselineMain": "cf9c405e51bd703e9766bd63a80692eb2f18aa4a",
+  "date": "2026-12-01",
   "designChange": "DCL-025 / D-HW-03",
-  "approval": "H00 已合并，设备授权待团队批准",
+  "approval": "H00 已合并；H09-01～13、H10-A/B 与第四轮变更仍待团队批准",
   "examples": [
     {
       "id": "issue",
@@ -14,7 +14,7 @@
       "request": {
         "method": "POST",
         "path": "/api/v1/devices/pairing-sessions",
-        "auth": "WEB_GUARDIAN_CSRF",
+        "auth": "WEB_GUARDIAN_RECENT_AUTH_CSRF",
         "json": {
           "readingSessionId": 9100091,
           "deviceId": "MOCK[DEVICE_ID]",
@@ -89,6 +89,9 @@
             "retryable": false
           },
           "requestId": "mock-request-consumed"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -117,7 +120,8 @@
           "requestId": "mock-request-rate-limited"
         },
         "headers": {
-          "Retry-After": "60"
+          "Retry-After": "60",
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -177,7 +181,8 @@
         "status": 200,
         "headers": {
           "Content-Type": "image/jpeg",
-          "Cache-Control": "private, no-store"
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff"
         }
       }
     },
@@ -226,7 +231,7 @@
         }
       },
       "response": {
-        "status": 201,
+        "status": 200,
         "json": {
           "data": {
             "interactionEventId": 9100094,
@@ -263,6 +268,9 @@
             "retryable": false
           },
           "requestId": "mock-request-revision-conflict"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -290,6 +298,9 @@
             "retryable": false
           },
           "requestId": "mock-request-uncertain"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -461,6 +472,9 @@
             "retryable": false
           },
           "requestId": "mock-request-tts-text"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -482,6 +496,9 @@
             "retryable": false
           },
           "requestId": "mock-request-audio-expired"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -503,6 +520,9 @@
             "retryable": false
           },
           "requestId": "mock-request-cookie"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -513,13 +533,16 @@
       "request": {
         "method": "DELETE",
         "path": "/api/v1/devices/pairing-sessions/{pairing_id}",
-        "auth": "WEB_GUARDIAN_CSRF_RECENT_LOGIN",
+        "auth": "WEB_GUARDIAN_CSRF",
         "params": {
           "pairing_id": "MOCK[PAIRING_ID]"
         }
       },
       "response": {
-        "status": 204
+        "status": 204,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
       }
     },
     {
@@ -540,6 +563,9 @@
             "retryable": false
           },
           "requestId": "mock-request-revoked"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -705,6 +731,9 @@
             "message": "请求的资源不存在",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -715,7 +744,7 @@
       "request": {
         "method": "POST",
         "path": "/api/v1/devices/pairing-sessions",
-        "auth": "WEB_GUARDIAN_CSRF",
+        "auth": "WEB_GUARDIAN_RECENT_AUTH_CSRF",
         "json": {
           "readingSessionId": 9100091,
           "deviceId": "MOCK[DEVICE_ID]",
@@ -732,6 +761,9 @@
             "message": "请查询本会话授权状态",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -742,13 +774,16 @@
       "request": {
         "method": "DELETE",
         "path": "/api/v1/devices/pairing-sessions/{pairing_id}",
-        "auth": "WEB_GUARDIAN_CSRF_RECENT_LOGIN",
+        "auth": "WEB_GUARDIAN_CSRF",
         "params": {
           "pairing_id": "MOCK[PAIRING_ID]"
         }
       },
       "response": {
-        "status": 204
+        "status": 204,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
       }
     },
     {
@@ -818,7 +853,8 @@
           }
         },
         "headers": {
-          "Retry-After": "3"
+          "Retry-After": "3",
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -840,6 +876,9 @@
             "message": "请让家长在网页继续阅读",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -867,6 +906,9 @@
             "message": "当前页不允许跳转",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -940,7 +982,8 @@
           }
         },
         "headers": {
-          "Retry-After": "1"
+          "Retry-After": "1",
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -965,6 +1008,9 @@
             "message": "请求结果待确认",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1108,6 +1154,9 @@
             "message": "结果已不可用",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1132,6 +1181,9 @@
             "message": "请求的资源不存在",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1156,6 +1208,9 @@
             "message": "授权不可用",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1183,6 +1238,9 @@
             "message": "请求键已用于其他内容",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1210,6 +1268,9 @@
             "message": "先确认原请求",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1239,7 +1300,8 @@
           }
         },
         "headers": {
-          "Retry-After": "10"
+          "Retry-After": "10",
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1267,6 +1329,9 @@
             "message": "会话额度已用完",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1482,6 +1547,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1509,6 +1577,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1536,6 +1607,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1563,6 +1637,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1590,6 +1667,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1617,6 +1697,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1644,6 +1727,9 @@
             "message": "授权不可用",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1673,6 +1759,9 @@
             "message": "请求参数不符合要求",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       },
       "invalidRequest": true
@@ -1701,6 +1790,9 @@
             "message": "服务暂不可用",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1756,6 +1848,9 @@
             "message": "请求的资源不存在",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1780,6 +1875,9 @@
             "message": "请求的资源不存在",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1804,6 +1902,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1834,6 +1935,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1894,6 +1998,9 @@
             "message": "暂不可用，请家长在网页查看",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1921,6 +2028,9 @@
             "message": "请求的资源不存在",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1942,6 +2052,9 @@
             "message": "请求的资源不存在",
             "retryable": false
           }
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
         }
       }
     },
@@ -1971,12 +2084,187 @@
             "retryable": false
           },
           "requestId": "mock-request-tts-web-read-reply"
+        },
+        "headers": {
+          "Cache-Control": "private, no-store"
+        }
+      }
+    },
+    {
+      "id": "issue-stale-auth",
+      "matrix": "P10",
+      "operation": "issue",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/pairing-sessions",
+        "auth": "WEB_GUARDIAN_RECENT_AUTH_CSRF",
+        "json": {
+          "readingSessionId": 9100091,
+          "deviceId": "MOCK[DEVICE_ID]",
+          "deviceCommitment": "MOCK[DEVICE_COMMITMENT]",
+          "clientRequestId": "mock-pair-1"
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        },
+        "json": {
+          "error": {
+            "code": "REAUTH_REQUIRED",
+            "message": "需要近期重新认证后签发",
+            "retryable": false
+          },
+          "requestId": "mock-request-issue-stale-auth"
+        }
+      }
+    },
+    {
+      "id": "issue-conflict",
+      "matrix": "P06",
+      "operation": "issue",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/pairing-sessions",
+        "auth": "WEB_GUARDIAN_RECENT_AUTH_CSRF",
+        "json": {
+          "readingSessionId": 9100092,
+          "deviceId": "MOCK[DEVICE_ID]",
+          "deviceCommitment": "MOCK[DEVICE_COMMITMENT]",
+          "clientRequestId": "mock-pair-1"
+        }
+      },
+      "response": {
+        "status": 409,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        },
+        "json": {
+          "error": {
+            "code": "IDEMPOTENCY_CONFLICT",
+            "message": "相同请求键对应不同内容",
+            "retryable": false
+          },
+          "requestId": "mock-request-issue-conflict"
+        }
+      }
+    },
+    {
+      "id": "revoke-bad-csrf",
+      "matrix": "S01",
+      "operation": "revoke",
+      "request": {
+        "method": "DELETE",
+        "path": "/api/v1/devices/pairing-sessions/{pairing_id}",
+        "auth": "WEB_GUARDIAN_CSRF",
+        "params": {
+          "pairing_id": "MOCK[PAIRING_ID]"
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        },
+        "json": {
+          "error": {
+            "code": "CSRF_INVALID",
+            "message": "CSRF 校验失败",
+            "retryable": false
+          },
+          "requestId": "mock-request-revoke-bad-csrf"
+        }
+      }
+    },
+    {
+      "id": "revoke-cross-family",
+      "matrix": "P05",
+      "operation": "revoke",
+      "request": {
+        "method": "DELETE",
+        "path": "/api/v1/devices/pairing-sessions/{pairing_id}",
+        "auth": "WEB_GUARDIAN_CSRF",
+        "params": {
+          "pairing_id": "MOCK[OTHER_PAIRING_ID]"
+        }
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        },
+        "json": {
+          "error": {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": "资源不存在或不可见",
+            "retryable": false
+          },
+          "requestId": "mock-request-revoke-cross-family"
+        }
+      }
+    },
+    {
+      "id": "claim-cookie",
+      "matrix": "I04",
+      "operation": "claim",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/pairings/claim",
+        "auth": "PAIRING_PROOF_WITH_COOKIE",
+        "json": {
+          "deviceId": "MOCK[DEVICE_ID]",
+          "pairingCode": "MOCK[PAIRING_CODE]",
+          "deviceProof": "MOCK[DEVICE_PROOF]"
+        }
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        },
+        "json": {
+          "error": {
+            "code": "AUTH_REQUIRED",
+            "message": "配对领取不得混用 Web Cookie 或设备 Bearer",
+            "retryable": false
+          },
+          "requestId": "mock-request-claim-cookie"
+        }
+      }
+    },
+    {
+      "id": "claim-replay",
+      "matrix": "P02",
+      "operation": "claim",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/devices/pairings/claim",
+        "auth": "PAIRING_PROOF",
+        "json": {
+          "deviceId": "MOCK[DEVICE_ID]",
+          "pairingCode": "MOCK[PAIRING_CODE]",
+          "deviceProof": "MOCK[DEVICE_PROOF]"
+        }
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "Cache-Control": "private, no-store"
+        },
+        "json": {
+          "error": {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": "配对码已消费或不可见",
+            "retryable": false
+          },
+          "requestId": "mock-request-claim-replay"
         }
       }
     }
   ],
-  "reviewBaseline": "c088338f2dd956305c51059c4a77bc6538acd70b",
-  "h08DtoBaseline": "0a3ec8404ba80bd41894874ee24b21941989fe2d",
+  "reviewBaseline": "86de3770f0f9dc27f4e2989bcdef94c7f7cb077b",
+  "h08DtoBaseline": "26a450b18f295cc8a51b2a5e5f2fb1c494d3351d",
   "draftLimits": {
     "pageTextBytes": 768,
     "mediaKeyBytes": 256,
@@ -1988,7 +2276,18 @@
     "pollMs": 3000,
     "requestDeadlineMs": 3000,
     "revokeTargetMs": 7000,
-    "privateVisibilityMs": 8000
+    "privateVisibilityMs": 8000,
+    "pairingCodeSeconds": 120,
+    "accessTokenSeconds": 900,
+    "recentAuthSeconds": 300,
+    "deviceImageMaxBytes": 262144,
+    "deviceImageMaxWidth": 400,
+    "deviceImageMaxHeight": 300,
+    "pairingSecretBytes": 32,
+    "pairingCommitmentChars": 43,
+    "pairingProofChars": 43,
+    "pairingCodeDigits": 8,
+    "deviceImageFormat": "RGB_BASELINE_JPEG"
   },
   "visibilityExamples": [
     {
@@ -2698,6 +2997,100 @@
       "auth": "DEVICE_BEARER",
       "status": 401,
       "code": "AUTH_REQUIRED"
+    }
+  ],
+  "negativeControls": [
+    {
+      "id": "neg-replay-201",
+      "target": "advance-replay",
+      "path": "/response/status",
+      "value": 201,
+      "reason": "设备同键成功重放必须是 200，201 会重复计为首次成功"
+    },
+    {
+      "id": "neg-mixed-cookie",
+      "target": "assignment",
+      "path": "/request/auth",
+      "value": "WEB_COOKIE_ONLY",
+      "reason": "assignment 只允许 Bearer；Cookie 单用必须 401"
+    },
+    {
+      "id": "neg-noncanonical-commitment",
+      "target": "issue",
+      "path": "/request/json/deviceCommitment",
+      "value": "AAAA",
+      "reason": "deviceCommitment 必须是 43 字符规范 Base64URL，不能是短串"
+    },
+    {
+      "id": "neg-noncanonical-proof",
+      "target": "claim",
+      "path": "/request/json/deviceProof",
+      "value": "AAAA",
+      "reason": "deviceProof 必须是 43 字符规范 Base64URL，不能是短串"
+    },
+    {
+      "id": "neg-wrong-generation",
+      "target": "revoke",
+      "path": "/request/params/pairing_id",
+      "value": "MOCK[OTHER_PAIRING_ID]",
+      "reason": "撤销必须命中签发代次，跨代次不能成功"
+    },
+    {
+      "id": "neg-capability-enabled",
+      "target": "assignment",
+      "path": "/response/json/data/capabilities/ask",
+      "value": "AVAILABLE",
+      "reason": "A 三项能力必须全部 UNAVAILABLE 且 capabilityRevision=0"
+    },
+    {
+      "id": "neg-old-page-media",
+      "target": "image",
+      "path": "/request/path",
+      "value": "/api/v1/devices/me/media/mock-old-page",
+      "reason": "媒体必须绑定当前 assignment 的当前访页 imageRef"
+    },
+    {
+      "id": "neg-png-media",
+      "target": "image",
+      "path": "/response/headers/Content-Type",
+      "value": "image/png",
+      "reason": "设备 A 只允许 RGB Baseline JPEG，不得返回 PNG/WebP"
+    },
+    {
+      "id": "neg-cacheable-error",
+      "target": "consumed",
+      "path": "/response/headers/Cache-Control",
+      "value": "public, max-age=60",
+      "reason": "所有设备/配对响应含错误都必须 private,no-store"
+    },
+    {
+      "id": "neg-replay-body",
+      "target": "advance-replay",
+      "path": "/request/json/pageNumber",
+      "value": 3,
+      "reason": "同键成功重放必须使用原请求体"
+    },
+    {
+      "id": "neg-started",
+      "target": "advance",
+      "path": "/request/json/eventType",
+      "value": "STARTED",
+      "reason": "设备事件只允许 PAGE_CHANGED，STARTED 必须拒绝"
+    },
+    {
+      "id": "neg-unknown-field",
+      "target": "issue",
+      "path": "/request/json/deviceSecret",
+      "value": "MOCK[SHOULD_NOT_EXIST]",
+      "reason": "未知字段必须拒绝，不能把秘密塞进签发请求",
+      "add": true
+    },
+    {
+      "id": "neg-missing-retry-after",
+      "target": "rate-limited",
+      "path": "/response/headers/Retry-After",
+      "delete": true,
+      "reason": "429 必须带 Retry-After"
     }
   ]
 }

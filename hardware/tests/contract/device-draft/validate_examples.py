@@ -1,12 +1,14 @@
 """DRAFT / 待团队评审 / 未实现. MOCK 样本一致性校验。
 
-2026-11-30, main cd9640aa6b62d7ac46c4649059f62b6db2bcd854, review c088338.
-DCL-025 / D-HW-03. H00 已合并，设备授权待团队批准。
+2026-12-01, main cf9c405e51bd703e9766bd63a80692eb2f18aa4a, review 86de3770f0f9dc27f4e2989bcdef94c7f7cb077b.
+DCL-025 / D-HW-03. H00 已合并，H09-01～13 与 H10-A/B 仍待团队批准。
 本工具只读取测试资料，无 HTTP、数据库、固件或供应商调用。
 """
 
+import argparse
 import json
 import re
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
@@ -22,10 +24,16 @@ JSON_DEPTH_MAX = 12
 JSON_TOKENS_MAX = 2048
 CONTAINER_ITEMS_MAX = 128
 URL_PATH_MAX = 383
+PAIRING_CODE_SECONDS = 120
+ACCESS_TOKEN_SECONDS = 900
+RECENT_AUTH_SECONDS = 300
+JPEG_MAX_BYTES = 262144
+JPEG_MAX_WIDTH = 400
+JPEG_MAX_HEIGHT = 300
 MEDIA_SEGMENT = rf"[A-Za-z0-9_-]{{1,{MEDIA_KEY_MAX}}}"
 PAID_OPERATIONS = {"ask": "questions", "asr": "asr", "tts": "tts"}
 ROUTES = {
-    "issue": ("POST", "/pairing-sessions", "WEB_GUARDIAN_CSRF", 201),
+    "issue": ("POST", "/pairing-sessions", "WEB_GUARDIAN_RECENT_AUTH_CSRF", 201),
     "lookup": ("GET", "/pairing-sessions", "WEB_GUARDIAN_COOKIE", 200),
     "claim": ("POST", "/pairings/claim", "PAIRING_PROOF", 201),
     "assignment": ("GET", "/me/assignment", "DEVICE_BEARER", 200),
@@ -35,19 +43,24 @@ ROUTES = {
     "tts": ("POST", "/me/voice/syntheses", "DEVICE_BEARER", 201),
     "media": ("GET", rf"/me/media/{MEDIA_SEGMENT}", "DEVICE_BEARER", 200),
     "receipt": ("GET", r"/me/paid-operations/(?:ask|asr|tts)", "DEVICE_BEARER", 200),
-    "revoke": ("DELETE", "/pairing-sessions/{pairing_id}", "WEB_GUARDIAN_CSRF_RECENT_LOGIN", 204),
+    "revoke": ("DELETE", "/pairing-sessions/{pairing_id}", "WEB_GUARDIAN_CSRF", 204),
 }
 ERROR_STATUS = {
     "AUTH_REQUIRED": 401,
+    "FORBIDDEN": 403,
+    "CSRF_INVALID": 403,
+    "REAUTH_REQUIRED": 403,
     "CAPABILITY_UNAVAILABLE": 403,
     "RESOURCE_NOT_FOUND": 404,
     "SESSION_CONFLICT": 409,
+    "PAIRING_CONFLICT": 409,
     "PAIRING_ALREADY_ISSUED": 409,
     "IDEMPOTENCY_CONFLICT": 409,
     "REQUEST_IN_PROGRESS": 409,
     "PAID_RESULT_UNAVAILABLE": 409,
     "PAID_SOURCE_UNRESOLVED": 409,
     "REQUEST_TOO_LARGE": 413,
+    "UNSUPPORTED_MEDIA_TYPE": 415,
     "DEVICE_CONTENT_UNSUPPORTED": 422,
     "PAID_BUDGET_EXHAUSTED": 429,
     "DEPENDENCY_UNAVAILABLE": 503,
@@ -155,8 +168,9 @@ def validate_request(operation, request, actor):
     require(request["method"] == method and path_matches, "wrong method or path")
     auth = request["auth"]
     allow_missing_token = actor == "DEVICE_BEARER" and auth == "DEVICE_WITHOUT_TOKEN"
-    require(auth == actor or allow_missing_token or (operation == "assignment" and auth == "WEB_COOKIE_ONLY"),
-            "wrong auth label")
+    mixed_claim = operation == "claim" and auth == "PAIRING_PROOF_WITH_COOKIE"
+    cookie_assignment = operation == "assignment" and auth == "WEB_COOKIE_ONLY"
+    require(auth == actor or allow_missing_token or mixed_claim or cookie_assignment, "wrong auth label")
 
     body = request.get("json")
     if body is not None:
@@ -183,7 +197,9 @@ def validate_request(operation, request, actor):
     elif operation == "revoke":
         params = request["params"]
         exact(params, "pairing_id")
-        require(placeholder(params["pairing_id"], "PAIRING_ID"), "invalid revoke fixture")
+        require(isinstance(params["pairing_id"], str)
+                and bool(re.fullmatch(r"MOCK\[[A-Z0-9_]+\]", params["pairing_id"])),
+                "invalid revoke fixture")
 
     if operation in ("asr", "tts", "receipt"):
         headers = request["headers"]
@@ -206,7 +222,7 @@ def validate_request(operation, request, actor):
                     and integer(body["revision"], 0), "invalid page source")
 
 
-def validate_assignment(data):
+def validate_assignment(data, matrix):
     exact(data, "deviceId", "readingSessionId", "storybookId", "storyVersionId", "versionNumber", "mode", "status",
           "expiresAt", "currentPage", "revision", "page", "lastDeviceEvent", "capabilities", "capabilityRevision")
     require(placeholder(data["deviceId"], "DEVICE_ID") and data["mode"] == "PARENT_CHILD"
@@ -217,6 +233,10 @@ def validate_assignment(data):
     require(integer(data["capabilityRevision"], 0), "invalid capability revision")
     exact(data["capabilities"], *PAID_OPERATIONS)
     require(set(data["capabilities"].values()) <= {"AVAILABLE", "UNAVAILABLE"}, "invalid capability states")
+    if not matrix.startswith("A"):
+        require(all(state == "UNAVAILABLE" for state in data["capabilities"].values())
+                and data["capabilityRevision"] == 0,
+                "A assignment must keep every capability UNAVAILABLE with capabilityRevision 0")
     page = data["page"]
     exact(page, "text", "imageRef", "defaultNextPageNumber")
     require(text(page["text"], PAGE_TEXT_MAX, allow_empty=True), "invalid page text")
@@ -273,15 +293,17 @@ def validate_receipt(action, data):
         validate_output(PAID_OPERATIONS[action], data["result"])
 
 
-def validate_success(operation, response, path):
+def validate_success(operation, response, path, matrix):
     if operation == "revoke":
-        exact(response, "status")
+        exact(response, "status", "headers")
+        exact(response["headers"], "Cache-Control")
+        require(response["headers"]["Cache-Control"] == "private, no-store", "204 response could be cached")
         return
     if operation == "media":
         exact(response, "status", "headers")
-        exact(response["headers"], "Content-Type", "Cache-Control")
-        require(response["headers"]["Content-Type"] in {"image/jpeg", "image/png", "image/webp", "audio/wav"},
-                "invalid media MIME")
+        exact(response["headers"], "Content-Type", "Cache-Control", "X-Content-Type-Options")
+        require(response["headers"]["Content-Type"] in {"image/jpeg", "audio/wav"}, "invalid device media MIME")
+        require(response["headers"]["X-Content-Type-Options"] == "nosniff", "media must be nosniff")
     else:
         exact(response, "status", "headers", "json")
         exact(response["headers"], "Cache-Control")
@@ -302,7 +324,7 @@ def validate_success(operation, response, path):
                 "expected non-operational token placeholder")
         timestamp(data["expiresAt"])
     elif operation == "assignment":
-        validate_assignment(data)
+        validate_assignment(data, matrix)
     elif operation == "lookup":
         validate_pairing(data)
     elif operation == "receipt":
@@ -334,24 +356,30 @@ def validate_case(case, matrix_ids):
             raise ValueError("device accepted forbidden request authority or text")
     else:
         validate_request(operation, request, actor)
-    if request["auth"] in {"WEB_COOKIE_ONLY", "DEVICE_WITHOUT_TOKEN"}:
+    if request["auth"] in {"WEB_COOKIE_ONLY", "DEVICE_WITHOUT_TOKEN", "PAIRING_PROOF_WITH_COOKIE"}:
         require(status == 401, "device request without current bearer must be rejected")
-    if status == success:
-        validate_success(operation, response, request["path"])
+    if operation == "events" and status == 200:
+        require(case["id"] == "advance-replay", "only a same-key successful replay may return 200")
+        validate_success(operation, response, request["path"], case["matrix"])
+    elif status == success:
+        validate_success(operation, response, request["path"], case["matrix"])
+    elif status == 200:
+        raise ValueError("only same-key successful replay may return 200")
     else:
         code = response["json"]["error"]["code"]
         must_retry_after = code in {"RATE_LIMITED", "REQUEST_IN_PROGRESS"}
         transient_read = status == 503 and request["method"] == "GET"
         retryable = must_retry_after or transient_read
         has_retry_after = must_retry_after or (transient_read and "headers" in response)
-        exact(response, "status", "json", *(("headers",) if has_retry_after else ()))
+        exact(response, "status", "json", "headers")
+        exact(response["headers"], "Cache-Control", *(("Retry-After",) if has_retry_after else ()))
         exact(response["json"], "error", "requestId")
         error = response["json"]["error"]
         exact(error, "code", "message", "retryable")
         require(ERROR_STATUS.get(code) == status and text(code, 64) and text(error["message"], 192)
                 and error["retryable"] is retryable, "error envelope mismatch")
+        require(response["headers"]["Cache-Control"] == "private, no-store", "error response could be cached")
         if has_retry_after:
-            exact(response["headers"], "Retry-After")
             require(re.fullmatch(r"[1-9][0-9]*", response["headers"]["Retry-After"]), "invalid Retry-After")
     if "json" in response:
         validate_wire(wire_bytes(response["json"]), RESPONSE_JSON_MAX)
@@ -366,6 +394,12 @@ def validate_timeline(cases):
     def request(case_id):
         return cases[case_id]["request"]
 
+    def status(case_id):
+        return cases[case_id]["response"]["status"]
+
+    require(status("issue") == 201 and status("claim") == 201 and status("assignment") == 200
+            and status("advance") == 201 and status("advance-replay") == 200,
+            "first success/replay statuses must be 201/201/200/201/200")
     issue, claim = data("issue"), data("claim")
     before, after = data("assignment"), data("assignment-recovery")
     require(issue["pairingCode"] == request("claim")["json"]["pairingCode"]
@@ -378,6 +412,8 @@ def validate_timeline(cases):
             and before["expiresAt"] == after["expiresAt"] == claim["expiresAt"], "expiry mismatch")
     require(request("image")["path"] == f"{PREFIX}/me/media/{before['page']['imageRef']}"
             and request("audio-expired")["path"] == data("tts")["audioUrl"], "media reference mismatch")
+    require(cases["image"]["response"]["headers"]["Content-Type"] == "image/jpeg",
+            "A current-page image must be JPEG")
 
     advance, result = request("advance")["json"], data("advance")
     require(request("advance-replay")["json"] == request("uncertain")["json"] == advance
@@ -418,6 +454,17 @@ def validate_review_timeline(cases):
             and response("issue-replay")["status"] == 409
             and request("revoke-replay") == request("revoke")
             and response("revoke-replay")["status"] == 204, "pairing recovery fixture mismatch")
+    for case_id, status, code in (
+        ("issue-stale-auth", 403, "REAUTH_REQUIRED"),
+        ("issue-conflict", 409, "IDEMPOTENCY_CONFLICT"),
+        ("revoke-bad-csrf", 403, "CSRF_INVALID"),
+        ("revoke-cross-family", 404, "RESOURCE_NOT_FOUND"),
+        ("claim-cookie", 401, "AUTH_REQUIRED"),
+        ("claim-replay", 404, "RESOURCE_NOT_FOUND"),
+    ):
+        require(response(case_id)["status"] == status
+                and response(case_id)["json"]["error"]["code"] == code,
+                f"{case_id} must keep the fourth-round auth/idempotency status")
 
     device = data("assignment-recovery")
     guardian = data("poll-guardian-advance")
@@ -470,8 +517,15 @@ def validate_dto_boundaries(document):
         "responseJsonBytes": RESPONSE_JSON_MAX, "jsonDepth": JSON_DEPTH_MAX, "jsonTokens": JSON_TOKENS_MAX,
         "containerItems": CONTAINER_ITEMS_MAX, "pollMs": 3000, "requestDeadlineMs": 3000,
         "revokeTargetMs": 7000, "privateVisibilityMs": 8000,
+        "pairingCodeSeconds": PAIRING_CODE_SECONDS, "accessTokenSeconds": ACCESS_TOKEN_SECONDS,
+        "recentAuthSeconds": RECENT_AUTH_SECONDS, "deviceImageMaxBytes": JPEG_MAX_BYTES,
+        "deviceImageMaxWidth": JPEG_MAX_WIDTH, "deviceImageMaxHeight": JPEG_MAX_HEIGHT,
+        "pairingSecretBytes": 32, "pairingCommitmentChars": 43, "pairingProofChars": 43,
+        "pairingCodeDigits": 8, "deviceImageFormat": "RGB_BASELINE_JPEG",
     }
     require(limits == expected, "draft limits differ from the checker")
+    require(limits["deviceImageMaxBytes"] <= 262144 and limits["deviceImageMaxWidth"] <= 400
+            and limits["deviceImageMaxHeight"] <= 300, "device JPEG candidate exceeds the approved envelope")
     checks = {
         "pageTextBytes": lambda value: text(value, PAGE_TEXT_MAX, allow_empty=True),
         "mediaKeyBytes": media_key,
@@ -636,18 +690,79 @@ def validate_execution_examples(examples, matrix_ids):
 
 
 
-def main():
-    document = json.loads((ROOT / "examples.json").read_text(encoding="utf-8"))
+def pointer_mutate(value, path, control):
+    parts = path.split("/")[1:]
+    require(parts and all(parts), "negative control needs a non-empty JSON pointer")
+    target = value
+    for part in parts[:-1]:
+        require(isinstance(target, dict) and part in target, f"negative control path missing: {path}")
+        target = target[part]
+    last = parts[-1]
+    require(isinstance(target, dict), f"negative control target is not an object: {path}")
+    if control.get("delete") is True:
+        require(last in target, f"negative control leaf missing: {path}")
+        del target[last]
+    elif control.get("add") is True:
+        require(last not in target, f"negative control leaf already exists: {path}")
+        require("value" in control, "negative control needs value or add")
+        target[last] = control["value"]
+    else:
+        require(last in target, f"negative control leaf missing: {path}")
+        require("value" in control, "negative control needs value or delete")
+        target[last] = control["value"]
+
+
+def mutated_document(document, control):
+    require(set(control) in ({"id", "target", "path", "value", "reason"},
+                             {"id", "target", "path", "delete", "reason"},
+                             {"id", "target", "path", "value", "add", "reason"}),
+            f"invalid negative control fields: {control.get('id')}")
+    require(text(control["id"], 64) and text(control["reason"], 192), "invalid negative control metadata")
+    copy = deepcopy(document)
+    matches = [case for case in copy["examples"] if case["id"] == control["target"]]
+    require(len(matches) == 1, f"negative control target missing: {control['target']}")
+    pointer_mutate(matches[0], control["path"], control)
+    return copy
+
+
+def validate_negative_controls(document, acceptance_text):
+    controls = document.get("negativeControls")
+    require(isinstance(controls, list) and len(controls) >= 10, "missing fourth-round negative controls")
+    ids = set()
+    for control in controls:
+        require(control["id"] not in ids, "duplicate negative control ID")
+        ids.add(control["id"])
+        mutated = mutated_document(document, control)
+        try:
+            validate_document(mutated, acceptance_text, check_negatives=False)
+        except ValueError:
+            continue
+        raise ValueError(f"negative control was accepted: {control['id']}")
+    return len(controls)
+
+
+def materialize_negative_controls(document, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    written = []
+    for control in document.get("negativeControls", []):
+        path = directory / f"{control['id']}.json"
+        path.write_text(json.dumps(mutated_document(document, control), ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8", newline="\n")
+        written.append(path)
+    return written
+
+
+def validate_document(document, acceptance_text, check_negatives=True):
     require(document["namespace"] == "draft.device-authorization" and document["sampleData"] == "MOCK"
             and document["status"] == "DRAFT / 待团队评审 / 未实现"
             and document["designChange"] == "DCL-025 / D-HW-03", "missing draft metadata")
-    matrix = (ROOT / "acceptance.md").read_text(encoding="utf-8")
-    require(document["baselineMain"] in matrix and document["date"] in matrix, "baseline or date mismatch")
+    require(document["baselineMain"] in acceptance_text and document["date"] in acceptance_text,
+            "baseline or date mismatch")
     validate_dto_boundaries(document)
-    require(document["reviewBaseline"] == "c088338f2dd956305c51059c4a77bc6538acd70b"
-            and document["h08DtoBaseline"] == "0a3ec8404ba80bd41894874ee24b21941989fe2d",
-            "missing third-review baselines")
-    identifiers = re.findall(r"^\| ([A-Z]\d{2}) ", matrix, flags=re.MULTILINE)
+    require(document["reviewBaseline"] == "86de3770f0f9dc27f4e2989bcdef94c7f7cb077b"
+            and document["h08DtoBaseline"] == "26a450b18f295cc8a51b2a5e5f2fb1c494d3351d",
+            "missing fourth-review baselines")
+    identifiers = re.findall(r"^\| ([A-Z]\d{2}) ", acceptance_text, flags=re.MULTILINE)
     matrix_ids = set(identifiers)
     require(len(matrix_ids) == len(identifiers), "duplicate acceptance identifier")
     require(len({(route[0], route[1]) for route in ROUTES.values()}) == 11, "changed or duplicate device route")
@@ -674,10 +789,33 @@ def main():
     visibility = document["visibilityExamples"]
     validate_visibility(visibility, matrix_ids, document["draftLimits"]["privateVisibilityMs"])
     boundaries = document["dtoBoundaryExamples"]
-    print(f"DRAFT only: checked {len(cases)} HTTP examples, {len(ROUTES)} routes, {len(matrix_ids)} acceptance IDs, "
-          f"{len(visibility)} visibility, {len(boundaries)} DTO boundaries, "
-          f"{len(document['capabilitySnapshotExamples'])} capability, {len(histories)} history, "
-          f"{len(traces)} execution traces and {len(web_denials)} Web consent denials.")
+    negatives = validate_negative_controls(document, acceptance_text) if check_negatives else 0
+    return {
+        "cases": len(cases), "routes": len(ROUTES), "acceptance": len(matrix_ids),
+        "visibility": len(visibility), "boundaries": len(boundaries),
+        "capabilities": len(document["capabilitySnapshotExamples"]), "histories": len(histories),
+        "traces": len(traces), "web_denials": len(web_denials), "negatives": negatives,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Validate the H09 draft examples against the acceptance matrix.")
+    parser.add_argument("--examples", type=Path, default=ROOT / "examples.json")
+    parser.add_argument("--acceptance", type=Path, default=ROOT / "acceptance.md")
+    parser.add_argument("--materialize-negative", type=Path,
+                        help="write mutated negative copies outside the repository for independent re-checking")
+    args = parser.parse_args()
+    document = json.loads(args.examples.read_text(encoding="utf-8"))
+    acceptance_text = args.acceptance.read_text(encoding="utf-8")
+    stats = validate_document(document, acceptance_text)
+    if args.materialize_negative:
+        written = materialize_negative_controls(document, args.materialize_negative)
+        print(f"materialized {len(written)} negative controls in {args.materialize_negative}")
+    print(f"DRAFT only: checked {stats['cases']} HTTP examples, {stats['routes']} routes, "
+          f"{stats['acceptance']} acceptance IDs, {stats['visibility']} visibility, "
+          f"{stats['boundaries']} DTO boundaries, {stats['capabilities']} capability, "
+          f"{stats['histories']} history, {stats['traces']} execution traces, "
+          f"{stats['web_denials']} Web consent denials and {stats['negatives']} negative controls.")
 
 
 if __name__ == "__main__":
