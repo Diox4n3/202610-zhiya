@@ -20,12 +20,11 @@ def build_assignment(db, config: DeviceConfig, *, authorization, cookies, now_ms
     if row is None:
         raise DeviceAuthError(404, "RESOURCE_NOT_FOUND")
     try:
-        next_page = device_successor(db, principal.version_id, row[6], row[9])
-    except (ValueError, TypeError):
+        next_page, projectable = device_successor(db, principal.version_id, row[6], row[9])
+    except (ValueError, TypeError, RecursionError):
         raise DeviceAuthError(503, "DEPENDENCY_UNAVAILABLE") from None
     if (not all(valid_id(row[i]) for i in (0, 1, 2, 3, 6))
-            or type(row[7]) is not int or not 0 <= row[7] <= MAX_ID or not projectable_text(row[8])
-            or (next_page is not None and not valid_id(next_page))):
+            or type(row[7]) is not int or not 0 <= row[7] <= MAX_ID or not projectable_text(row[8])):
         raise DeviceAuthError(422, "DEVICE_CONTENT_UNSUPPORTED")
 
     receipt = db.execute("""SELECT r.client_event_id,r.interaction_event_id,r.revision
@@ -55,7 +54,8 @@ def build_assignment(db, config: DeviceConfig, *, authorization, cookies, now_ms
         "expiresAt": utc(principal.expires_at),
         "currentPage": row[6],
         "revision": row[7],
-        "page": {"text": row[8], "imageRef": None, "defaultNextPageNumber": next_page},
+        "page": {"text": row[8], "imageRef": None,
+                 "defaultNextPageNumber": next_page if projectable and row[7] < MAX_ID else None},
         "capabilities": {"ask": "UNAVAILABLE", "asr": "UNAVAILABLE", "tts": "UNAVAILABLE"},
         "capabilityRevision": 0,
         "lastDeviceEvent": last,
