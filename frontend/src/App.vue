@@ -229,6 +229,7 @@ onBeforeUnmount(() => {
       :record-page="zhiyaActions.recordPageChange"
       :complete-reading="zhiyaActions.completeReading"
       :refresh-reading="zhiyaActions.refreshReading"
+      :refresh-device-reading="zhiyaActions.refreshDeviceReading"
       :available-books="state.books.filter((book) => book.source === 'api')"
       :enter-child-mode-action="zhiyaActions.enterChildMode"
       @continue-story="state.currentSession?.readingSessionId && zhiyaActions.navigate(`workshop/continue/${state.currentSession.readingSessionId}`)"

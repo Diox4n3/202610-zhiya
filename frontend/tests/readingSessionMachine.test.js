@@ -365,3 +365,31 @@ for (const retryable of [true, false]) {
     assert.equal(machine.snapshot().syncRequired, false)
   })
 }
+
+test('device passive refresh never replays an unconfirmed mutation and ignores late snapshots', async () => {
+  const api = fakeApi()
+  const machine = new ReadingSessionMachine({ api, initialSnapshot: {
+    session: session({ status: 'IN_PROGRESS', revision: 1 }), events: []
+  } })
+  let reads = 0
+  const fetcher = async () => {
+    reads++
+    return { data: { session: session({ status: 'IN_PROGRESS', revision: 2, currentPage: 2 }),
+      events: [{eventType:'PAGE_CHANGED',pageNumber:2,source:'DEVICE'}] } }
+  }
+  machine.syncRequired = true
+  assert.equal(await machine.refreshDeviceReading(fetcher), false)
+  assert.equal(reads, 0)
+  machine.syncRequired = false
+  assert.equal(await machine.refreshDeviceReading(fetcher), true)
+  assert.equal(machine.session.revision, 2)
+  assert.equal(machine.events.at(-1).source, 'DEVICE')
+  assert.deepEqual(api.calls, [])
+  const abort = new AbortController()
+  const late = async () => {
+    abort.abort()
+    return {data:{session:session({status:'IN_PROGRESS',revision:3})}}
+  }
+  assert.equal(await machine.refreshDeviceReading(late,abort.signal), false)
+  assert.equal(machine.session.revision, 2)
+})

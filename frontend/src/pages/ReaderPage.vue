@@ -1,6 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { vModalFocus } from '../components/modalFocus'
+import DevicePairingPanel from '../components/DevicePairingPanel.vue'
+import { devicePairingUiEnabled } from '../api/devicePairing'
+import { latestArrivalIsDevice } from '../data/devicePairing'
 import { approvedBranchesAt } from '../data/readingBranches'
 import FlipBook from '../components/FlipBook.vue'
 import YayaAvatar from '../components/YayaAvatar.vue'
@@ -32,6 +35,7 @@ const props = defineProps({
   recordPage: { type: Function, required: true },
   completeReading: { type: Function, required: true },
   refreshReading: { type: Function, required: true },
+  refreshDeviceReading: { type: Function, default: async () => false },
   availableBooks: { type: Array, default: () => [] },
   enterChildModeAction: { type: Function, default: async () => false },
 })
@@ -266,6 +270,7 @@ watch([completionOpen, () => props.session?.status, () => props.report?.status],
 })
 
 async function ensurePageQuestion() {
+  if (latestArrivalIsDevice(props.events)) return
   if (!mediaAllowed.value || props.session?.preview || guidanceLoading.value || questionSkipped.value || questionBlocked.value) return
   if (currentQuestion.value || lastChildTurn.value || latestGuidanceEvent.value) return
   const key = pageGuidanceKey.value
@@ -446,7 +451,7 @@ function preparePageAudio(key) {
 
 watch(narrationKey, (key) => {
   clearPreparedAudio()
-  if (key && pageNarrationSession === props.session.readingSessionId) void preparePageAudio(key).catch(() => {})
+  if (key && !latestArrivalIsDevice(props.events) && pageNarrationSession === props.session.readingSessionId) void preparePageAudio(key).catch(() => {})
 }, { immediate: true, flush: 'post' })
 
 async function playNarration(interactionEventId = null, readReply = false, autoplay = false) {
@@ -819,6 +824,10 @@ onBeforeUnmount(() => { clearPendingAnswer(); clearPreparedAudio(); stopNarratio
         <button v-else-if="session.status === 'CREATED' && !childSetup" class="secondary" type="button" :disabled="syncRequired" @click="emit('retry-start')">重试同步阅读</button>
         <button v-if="session.status === 'IN_PROGRESS'" class="secondary" type="button" :disabled="!canFinish" @click="finishReading">结束本次阅读</button>
         <button v-else-if="session.status === 'FINISHED'" class="secondary" type="button" @click="completionOpen = true">查看小结</button>
+        <DevicePairingPanel v-if="devicePairingUiEnabled && authenticated && !session.preview && session.mode === 'PARENT_CHILD' && session.status === 'IN_PROGRESS'"
+          :key="session.readingSessionId" :session-id="session.readingSessionId"
+          :can-sync="!navigationLocked && !guidanceLoading && !rereading && !recordingBusy"
+          :refresh="refreshDeviceReading" />
         <button v-if="canSetChildMode" class="secondary" type="button" :disabled="navigationLocked" @click="openChildMode">设置并进入儿童模式</button>
         <button
           v-if="authenticated && !session.preview && canContinueStory(session, book)"

@@ -1,3 +1,4 @@
+import { readDeviceSyncedSession } from '../api/devicePairing'
 import { computed, reactive, readonly } from 'vue'
 import { ApiError, createClientEventId, describeApiError, readCsrfCookie } from '../api/client'
 import { checkHealth, currentIdentity, login, logout, parentUnlock, register } from '../api/auth'
@@ -2075,6 +2076,24 @@ async function writeReading(operation) {
   }
 }
 
+async function refreshDeviceReading(signal) {
+  const session = state.currentSession
+  if (!session || session.preview || session.mode !== 'PARENT_CHILD' || state.sessionBusy || state.readingSyncRequired || pendingReading) return false
+  const epoch = authEpoch, generation = readingEpoch, routeHash = location.hash
+  const target = { sessionId: session.readingSessionId }
+  const isCurrent = () => !signal?.aborted && routeHash === location.hash && sameReading(target, epoch, generation)
+  state.sessionBusy = true
+  try {
+    const { data } = await readDeviceSyncedSession(target.sessionId, signal)
+    if (!isCurrent() || pendingReading || data.session.revision < state.currentSession.revision) return false
+    if (data.session.revision === state.currentSession.revision) return true
+    applyReadingDetail(data)
+    return true
+  } finally {
+    if (sameReading(target, epoch, generation)) state.sessionBusy = false
+  }
+}
+
 async function refreshReading() {
   const session = state.currentSession
   if (!session || session.preview || state.sessionBusy) return false
@@ -2378,6 +2397,7 @@ export const zhiyaActions = {
   completeReading,
   removeReadingSession,
   refreshReading,
+  refreshDeviceReading,
   loadSessions,
   setToast,
   dismissToast,

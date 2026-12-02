@@ -1,6 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import InteractionCard from './InteractionCard.vue'
+import DevicePairingPanel from '../../src/components/DevicePairingPanel.vue'
+import { devicePairingUiEnabled } from '../../src/api/devicePairing'
+import { latestArrivalIsDevice } from '../../src/data/devicePairing'
 import ReaderConversation from '../../src/components/ReaderConversation.vue'
 import '../../src/styles/readerComposer.css'
 import YayaAvatar from '../../src/components/YayaAvatar.vue'
@@ -183,7 +186,7 @@ const textCanPlay = computed(() => !navigationPending.value && !showAnswerDialog
   && (activePageKey.value || (props.mode === 'demo' && pageAudioSrc.value)))
 watch(activePageKey, (key) => {
   if (!key) resetAudio()
-  else if (!pageAudioSrc.value && pageNarrationSession === sessionId.value) void loadPageAudio(true)
+  else if (!latestArrivalIsDevice(session.state.events) && !pageAudioSrc.value && pageNarrationSession === sessionId.value) void loadPageAudio(true)
 }, { immediate: true, flush: 'post' })
 watch([activePageKey, pending, displayedQuestion], ([key, busy, question]) => {
   if (!isChildMode.value || !key || busy || question || autoQuestionPage === key) return
@@ -606,6 +609,10 @@ function exitReading() {
     </div>
 
     <main v-if="session.state.session" class="reader-content">
+      <DevicePairingPanel v-if="devicePairingUiEnabled && isParentReading && session.state.session.status === 'IN_PROGRESS' && sessionId"
+        :key="sessionId" :session-id="sessionId"
+        :can-sync="!pending && !foregroundBusy && !reviewing && !session.state.syncRequired && !showAnswerDialog"
+        :refresh="session.refreshDeviceReading" />
       <section v-if="childAuthorizationExpired" class="reader-error-card">
         <p role="alert">本次儿童阅读授权已到期，请交还家长。</p>
         <button type="button" class="button button-ghost" @click="exitReading">返回</button>
