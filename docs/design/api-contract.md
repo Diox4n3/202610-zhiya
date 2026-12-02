@@ -39,6 +39,7 @@
 | API-012 | GET /api/v1/reading-sessions | 已认证家长且归本人 |
 | API-012a | GET /api/v1/reading-history/books | 家长可见会话，先按绘本聚合再分页 |
 | API-012b | GET /api/v1/reading-history/books/{storybook_id}/sessions | 同一归属和可见范围内的独立会话 |
+| API-012c | GET /api/v1/reading-history/sessions | 独立阅读足迹的服务端筛选与分页 |
 | API-013 | GET /api/v1/reading-sessions/{session_id} | 本人家长或绑定会话儿童 |
 | API-014 | DELETE /api/v1/reading-sessions/{session_id} | 已认证家长且归本人 |
 | API-015 | POST /api/v1/reading-sessions/{session_id}/events | 本人家长或绑定会话儿童 |
@@ -74,6 +75,10 @@
 - 书内明细按最近活动时间、会话 ID 降序排列，保留版本、会话 ID、起止时间、访问页数、模式、状态及持久化小结。承接的历史页不重复计数，仅计入达到会话开始页的实际访问项。旧接口 API-012 仍按会话分页。
 - 两个查询均返回 `data.items/page/pageSize/hasMore`。分组首页另返回 `data.summary`，包括过滤后所有会话、绘本、完成会话、浏览页数、READY 小结和各主题的会话次数。多主题会话可分别计入多个主题。
 - `measuredGoalDays` 按儿童档案和 UTC+8 的会话开始日期计算有完整起止时间的档案日。`goalDaysMet` 统计这些档案日中，会话起止时长之和达到档案当前 `preferredMinutes` 的天数。界面显示的是会话起止时长，不能据此判断实际专注时间。设备本地阅读计划沿用原先的单独存储。
+
+`GET /api/v1/reading-history/sessions`（API-012c）沿用上述授权与分页字段。可按 `query`（绘本标题的子串，最多 120 字符）和 `status` 筛选。`order` 默认为 `desc`，可指定 `asc`，按最近活动时间和会话 ID 同向排列。响应中的会话与书内明细结构相同。
+
+`GET /api/v1/reading-history/books?growth=true` 首页同时返回成长总览。总览覆盖选中档案的全部匹配记录，与每页大小无关。`readBooks` 按有实际访问页的 `storybookId` 去重。`statusCounts` 按真实状态计数。`finishedLast7Days` 按结束时间统计近七天的完成会话。`readingLast30Days` 按开始时间统计近三十天的阅读，无开始时间的历史记录使用最近活动时间。`lastReadAt` 取最近一次已有阅读活动。`commonStartHour` 以北京时间统计每两小时的开始次数，至少两次才显示。`topBooks` 返回最多三本常读绘本，统计已开始或浏览过页面的会话。每个分组附 `finishedCount`、`inProgressCount` 和 `readCount`。
 
 ### 异步创作任务
 
@@ -133,15 +138,17 @@ API-024 处理图片时，`thumbnail` 和 `reading` 分别尝试生成最长边�
 
 通过鉴权、资源归属及请求格式校验后，先查会话内的 `clientEventId`。同键同请求重放已保存的原响应数据，同键不同请求（包括修订号不同）返回 409 `IDEMPOTENCY_CONFLICT`。新键遇到 `FINISHED` 时返回已有终态及当前小结，缺少小结时返回 null。新键对 `IN_PROGRESS` 会话首次结束，需在事务内比较 `expectedRevision` 并原子写入终态、递增修订号、事实摘要、小结和重放记录。其他会话状态、或翻页先提交导致修订号不匹配时，返回 409 `SESSION_CONFLICT`，前端读取 API-013 再决定是否以新键提交。若结束先提交，随后的新翻页请求返回 409。成功重复结束和重放均沿用小结生命周期约定。
 
-### DCL-026 小结事实与内容安全（2026-11-17 实现约束，待评审）
+### DCL-026 小结事实与内容安全
 
-API-019 首次结束时先保存 PENDING 小结。含有效回答时，本地摘要注明实际阅读页及本次已读页中最近一条回答，并保留回看活动。续写切换结束源会话仍保存原有本地小结。
+首次正常结束和已开始会话的授权到期先在同一事务内保存 PENDING 及事实快照。续写切换结束源会话沿用本地小结。提交后在既有后台任务中最多调用一次模型，最长 18 秒。进程恢复与结束重放沿用既有状态和幂等规则。
 
-结束事务提交后，百炼文本模型根据实际已读路径、已展示过的问题及通过本地匹配提取的绘本线索补充小结。回答原文留在服务端，不进入模型请求。API-013 读取最新状态，同键重放和新键重复结束沿用幂等约定。
+模型只看到实际到访的故事内容、年龄段、脱敏事件类型及编号和可选讨论问题。模型选择情节、互动、问题及活动，服务端以严格 Schema 验证后再渲染。情节在实际首次到访顺序中排列，互动编号必须属于本会话和已读页，活动与讨论只能关联已读页。孩子的原话仅从本次共读的成功作答事件读取，只有授权家长可见。
 
-模型返回 JSON，包含既有 `suggestionId`，可附上 `storyMoment`。服务端只接受已读正文中逐字匹配、通过安全检查的 4 至 60 字情节，组合摘要不超过 500 字。成功时保留已有的作答摘要和活动，再补充核验后的情节及活动。模型失败时，有作答摘要的小结沿用本地内容并置 READY，其余保留事实摘要并置 FAILED。
+API-013 和 API-019 在原有 `summary`、`activities`、`status` 上补充可选 `report.details`。新报告的 `details.source` 为 `AI` 或 `FACTS`，`facts` 提供实际阅读路径、开始与结束时间、会话起止时长及有效互动数。正文包括 `storyRecap`、`readingMoments`、`observations`、`nextConversation` 和 `familyActivity`。历史小结可省略 `details`，原有权限边界适用于新字段。只读查询 `API-013` 可刷新，刷新不会再次发起模型调用。
 
-只发布通过校验的故事片段及服务端构造的内容。外部字段、数据库结构和状态枚举不变，历史 READY 小结保持原版本。验证范围见[小结安全检验](../testing/report-safety-checks.md)。
+`facts.yayaQuestions` 包含芽芽在有效作答后发出的追问。未保留提问正文的 `ASK` 事件不计入有效互动，也不作为观察依据。生成 `summary` 和 `readingMoments` 时，只有通过安全检查的回答可作为原话引用。
+
+持久化沿用 `reading_reports`，新增可空 `details_json`，启动时在写锁内幂等补列，旧记录可直接读取。删除会话和档案时原清理流程随报告一起清除新字段。模型输出不可用时保留 `FACTS` 快照，有本地作答摘要时保留现有 READY 兼容行为，其余为 FAILED。页面明确显示事实型小结状态。
 
 ```mermaid
 flowchart LR
@@ -210,13 +217,13 @@ API-013 默认阅读详情仅向家长返回 `data.session.childProfileId`（源
 
 API-008/009 返回已授权的续写版本时，儿童可以读取页面和已审核分支。只有家长的版本对象包含 `sourceStoryVersionId` 和 `continuation` 源进度快照。
 
-API-025 默认选择覆盖整个请求年龄段的授权模板，按新增页数配图，可提供相同数量插画的模板优先匹配主题。使用自定义媒体目录时，续写遇到模板不足或单张文件暂不可读，对应新增页的 `imageRef` 返回 null，其余可用插画保留。生成时固定图片内容，API-025 新草稿的 `coverRef` 指向第一张可用的内页资源键，无可用图片时为 null。家长可通过 API-024 预览本人待审核原创草稿的封面和内页，API-026 批准时沿用固定图片。续写草稿的封面可能引用已冻结的前文图，批准后返回目标版本的资源键。旧草稿首次预览某页时固定该页插画，批准时核对整本并固定其余页。若生成时已返回资源键的插画暂时缺失，该页预览和整本批准返回可重试的 503，其他可用页仍可预览。素材恢复后可重试原操作。成功生成请求的同键重放也会检查目标版本，已撤回时返回 404 `RESOURCE_NOT_FOUND`。
+API-025 在 TEMPLATE 模式下选择覆盖整个请求年龄段的授权模板，按新增页数配图，可提供相同数量插画的模板优先匹配主题。使用自定义媒体目录时，续写遇到模板不足或单张文件暂不可读，对应新增页的 `imageRef` 返回 null，其余可用插画保留。生成时固定图片内容，API-025 新草稿的 `coverRef` 指向第一张可用的内页资源键，无可用图片时为 null。家长可通过 API-024 预览本人待审核原创草稿的封面和内页，API-026 批准时沿用固定图片。续写草稿的封面可能引用已冻结的前文图，批准后返回目标版本的资源键。旧草稿首次预览某页时固定该页插画，批准时核对整本并固定其余页。若生成时已返回资源键的插画暂时缺失，该页预览和整本批准返回可重试的 503，其他可用页仍可预览。素材恢复后可重试原操作。成功生成请求的同键重放也会检查目标版本，已撤回时返回 404 `RESOURCE_NOT_FOUND`。
 
-已确认的 FR-19 可选扩展见 [DCL-033](../standards/design-change-log.md)。家长可在 API-025 提交可选布尔字段 `generateIllustrations: true`，为新增正文逐页生成 AI 插画。省略或传 false 时使用授权模板，同键摘要与历史模板请求保持兼容。续写前文的配图始终沿用已冻结的内容。
+API-025 和 API-025c 接受 `illustrationMode`（AI、TEMPLATE、NONE）。仅 TEMPLATE 为新增页使用审核过的模板，NONE 只生成新增正文。旧调用方的 `generateIllustrations: true` 映射 AI，false 或省略映射 TEMPLATE。同义的新旧参数复用同一个请求摘要，冲突参数返回 422。续写前文配图沿用已冻结的内容。
 
 创作工坊可通过 `GET /api/v1/health?includeIllustration=true` 读取 `data.illustration.status`。`AVAILABLE` 表示配置校验通过，已知的 Qwen 生图型号通过 `model` 返回。配置缺失或无效时返回 `NOT_CONFIGURED`。能力查询只读取配置，不调用供应商，响应禁用缓存。
 
-API-025 成功时在 `data.illustration` 记录新增页配图结果。`TEMPLATE` 表示使用默认模板，`AI_GENERATED` 表示 AI 插画成功。`FALLBACK` 的 `reason` 为 `NOT_CONFIGURED`、`PROVIDER_UNAVAILABLE` 或 `CAST_MISMATCH`。`CAST_MISMATCH` 表示角色档案重复、明确的物种冲突，或多角色场景与当页名单不一致。降级保留通过检查的正文和已冻结的续写前文，新增页使用授权模板，草稿继续进入家长审核。同键重放返回原结果，不再次调用供应商。历史请求的回执可能没有这一字段。
+API-025 的 `data.illustration` 记录新增页配图模式与结果。选择 AI 后，失败或结果未知的页返回 `imageRef: null`，`illustration.status=INCOMPLETE`，并附 `missingPageNumbers` 和原因。合格的正文、成功的 AI 插画与已冻结的续写前文均保留。API-026 对缺图的 AI 草稿返回 409 `ILLUSTRATIONS_INCOMPLETE`。历史回执可能含 `FALLBACK` 或缺少插画字段。
 
 创作工坊的新绘本共用 API-025。省略 `creationMode` 或传 `QUICK` 时仍须提供 `topic`、`characters` 和 `scene`。传 `FREE` 时须提供去除首尾空白后 1～200 字符的 `creativeBrief`，可省略这三项。两种模式均可提交 `tone`（温暖、幽默、奇幻、冒险、宁静）和 `length`（`SHORT`、`STANDARD`）。短篇为单线 4 页或有分支 5 页，标准篇为 6 页。省略 `length` 沿用原页数规则。新增素材进入模型的用户上下文，与系统指令分开，参与输入检查和请求摘要。原续写请求沿用原规格和前文快照。
 
@@ -228,7 +235,7 @@ API-025 在文本模型调用前检查故事素材，在保存草稿和调用生
 
 API-026 只批准同一绘本的续写。源快照中相邻的两页必须由源版本的默认后继或已审核分支连接。快照修订号不得超前，与源会话修订号相同时，当前页和已读路径也须一致。源会话已推进时，按该修订号之前及当次的阅读事件还原路径。与当时实际进度一致的旧快照仍可批准并从头阅读。按源路径逐页继承正文与已冻结的配图，每个决策节点至少有两个不同的目标页。配图对应的内容摘要随版本审批提交。
 
-异步工坊任务回执的 `pages` 提供新增页的最终页码、状态、必要的降级原因和是否可重试。混合配图返回 `illustration.status=PARTIAL_FALLBACK`、`fallbackPageNumbers`，新增页的 `imageSource` 指明 AI 或模板。API-025f 成功受理返回 202，已受理的同页仍返回 202。跨家长访问或草稿已离开审核态时返回 404，无可用重试时返回 409。补画成功后 API-025b 和 API-025e 返回新的 `illustrationReviewToken`，API-026 要求提交该值以核对家长查看的插画版本。未改图的草稿仍可使用原审批请求。
+异步工坊任务回执的 `pages` 提供新增页的最终页码、状态、失败原因和是否可重试。生成中的 AI 页依次可为 PENDING、GENERATING，完成后为 SUCCEEDED、FAILED 或 UNKNOWN。API-025f 成功受理返回 202，已受理的同页仍返回 202。跨家长访问或草稿已离开审核态时返回 404，无可用重试时返回 409。补画成功后 API-025b 和 API-025e 返回新的 `illustrationReviewToken`，API-026 要求提交该值以核对家长查看的插画版本。未改图的草稿仍可使用原审批请求。
 
 管理员 `GET /api/v1/admin/workshop-diagnostics` 支持按 `requestId`、`jobId`、`storybookId`、`storyVersionId` 查询，使用现有管理员会话并记录读取审计。诊断只回传脱敏元数据和数值字段。
 
