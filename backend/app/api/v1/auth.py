@@ -262,11 +262,14 @@ def login(payload: Credentials, request: Request):
             stored = account["password_hash"] if account else password_hash("dummy-password")
             if not password_matches(payload.password, stored) or not account:
                 return error(request, 401, "INVALID_CREDENTIALS", "账号或密码错误")
+            # The first successful sign-in may follow a temporarily locked legacy database.
+            if not ensure_startup_recovered():
+                return error(request, 503, "DEPENDENCY_UNAVAILABLE", "服务暂不可用")
             token = secrets.token_urlsafe(32)
             now = int(time.time() * 1000)
             db.execute(
-                "INSERT INTO auth_sessions (account_id, token_digest, expires_at) VALUES (?, ?, ?)",
-                (account["id"], token_digest(token), now + SESSION_SECONDS * 1000),
+                "INSERT INTO auth_sessions (account_id, token_digest, expires_at, authenticated_at) VALUES (?, ?, ?, ?)",
+                (account["id"], token_digest(token), now + SESSION_SECONDS * 1000, now),
             )
             account_id = account["id"]
     except sqlite3.Error:
@@ -377,8 +380,8 @@ def parent_unlock(payload: Credentials, request: Request):
             revoke_grant_and_interrupt(db, principal.grant_id, now)
             new_token = secrets.token_urlsafe(32)
             db.execute(
-                "INSERT INTO auth_sessions (account_id, token_digest, expires_at) VALUES (?, ?, ?)",
-                (account["id"], token_digest(new_token), now + SESSION_SECONDS * 1000),
+                "INSERT INTO auth_sessions (account_id, token_digest, expires_at, authenticated_at) VALUES (?, ?, ?, ?)",
+                (account["id"], token_digest(new_token), now + SESSION_SECONDS * 1000, now),
             )
             account_id = account["id"]
     except sqlite3.Error:

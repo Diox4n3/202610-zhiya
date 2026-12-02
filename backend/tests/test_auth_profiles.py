@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.v1.auth import _login_attempts
+from app.api.v1.auth import SESSION_SECONDS, _login_attempts, token_digest
 from app.api.v1.profiles import YAYA_CONSENT_NOTICE_VERSION
 from app.main import app
 
@@ -35,6 +35,38 @@ def register_and_login(client, account="guardian"):
     assert any("zhiya_session=" in item and "Secure" in item and "HttpOnly" in item
                and "SameSite=lax" in item for item in cookies)
     return {"X-CSRF-Token": client.cookies["zhiya_csrf"]}
+
+
+def test_first_web_login_recovers_legacy_auth_schema_after_startup_lock(tmp_path, monkeypatch):
+    path = tmp_path / "legacy-auth.sqlite3"
+    monkeypatch.setenv("ZHIYA_DB_PATH", str(path))
+    _login_attempts.clear()
+    legacy_schema = SCHEMA.read_text(encoding="utf-8").split("-- H10-A1 additive device schema", 1)[0]
+    legacy_schema = legacy_schema.replace(",\n    authenticated_at INTEGER", "")
+    with closing(sqlite3.connect(path)) as blocker:
+        blocker.executescript(legacy_schema)
+        with blocker:
+            blocker.execute("INSERT INTO accounts(id,account,password_hash,role,created_at) "
+                            "VALUES (1,'legacy','fixture','GUARDIAN',1)")
+            blocker.execute("INSERT INTO auth_sessions (account_id,token_digest,expires_at) "
+                            "VALUES (1,'legacy-digest',?)", (int(time.time() * 1000) + 600_000,))
+        blocker.execute("BEGIN IMMEDIATE")
+        with TestClient(app, base_url="https://testserver") as web:
+            assert "authenticated_at" not in {row[1] for row in blocker.execute("PRAGMA table_info(auth_sessions)")}
+            blocker.rollback()
+            before = int(time.time() * 1000)
+            register_and_login(web)
+            after = int(time.time() * 1000)
+            authenticated, expires = blocker.execute(
+                "SELECT authenticated_at,expires_at FROM auth_sessions WHERE token_digest=?",
+                (token_digest(web.cookies["zhiya_session"]),),
+            ).fetchone()
+            assert before <= authenticated <= after
+            assert expires == authenticated + SESSION_SECONDS * 1000
+            assert blocker.execute(
+                "SELECT authenticated_at FROM auth_sessions WHERE token_digest='legacy-digest'"
+            ).fetchone() == (None,)
+            assert blocker.execute("SELECT enabled,auth_epoch FROM device_auth_state").fetchone() == (0, 0)
 
 
 def test_registration_login_csrf_and_logout(client):

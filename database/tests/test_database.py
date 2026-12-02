@@ -167,13 +167,17 @@ class DatabaseTests(unittest.TestCase):
     def test_schema_constraints(self):
         with closing(connect(self.path)) as db, db:
             business_tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
-            self.assertEqual(len(business_tables), 18)
-            self.assertIn("workshop_generation_jobs", business_tables)
+            self.assertEqual(business_tables, {
+                "accounts", "auth_sessions", "child_profiles", "storybooks", "story_versions", "story_pages",
+                "story_branches", "child_grants", "child_grant_books", "reading_sessions", "interaction_events",
+                "reading_reports", "request_executions", "knowledge_items", "event_evidence",
+                "admin_write_receipts", "admin_audit_events", "workshop_generation_jobs",
+                "device_auth_state", "device_pairings", "device_pairing_issue_receipts",
+                "device_event_receipts", "device_event_origins",
+            })
             job_links = {(row[2], row[3], row[6]) for row in db.execute("PRAGMA foreign_key_list(workshop_generation_jobs)")}
             self.assertEqual(job_links, {("request_executions", "id", "CASCADE"),
                                          ("auth_sessions", "guardian_session_id", "SET NULL")})
-            self.assertIn("admin_write_receipts", business_tables)
-            self.assertIn("admin_audit_events", business_tables)
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("INSERT INTO accounts VALUES (9007199254740992, 'a', 'digest', 'ADMIN', 0)")
             with self.assertRaises(sqlite3.IntegrityError):
