@@ -896,4 +896,3 @@ def test_a5_bad_source_limits():
     out=BytesIO()
     Image.new("RGB",(4001,2000)).save(out,"PNG")
     assert jpeg_from_bytes(out.getvalue()) is None
-
