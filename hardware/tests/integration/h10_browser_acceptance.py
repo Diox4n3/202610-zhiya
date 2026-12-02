@@ -4,6 +4,7 @@ import hashlib
 import json
 from contextlib import ExitStack, closing
 from pathlib import Path
+from secrets import token_bytes
 import ssl
 import sys
 import time
@@ -13,10 +14,10 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / p) for p in ("backend", "backend/tests", "docs/testing/g13/round2")]
 import httpx
-from playwright.sync_api import Error, expect, sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from pytest import MonkeyPatch
 from test_device_a2_a3_integration import (
-    database, GUARDIAN, OTHER, DEVICE, COMMITMENT, CLAIM, PAIRINGS,
+    seed_device_database, GUARDIAN, OTHER, DEVICE, COMMITMENT, CLAIM, PAIRINGS,
     claim_body, device_headers, turn_body, EVENTS, ASSIGNMENT,
 )
 from verify import local_app
@@ -26,15 +27,17 @@ from app.config import Settings
 from app.db.connection import connect
 from app.main import create_app
 from app.model_gateway import ModelGateway
+from app.services.device_auth import DeviceConfig, KEY_NAMES
 from app.speech_config import SpeechSettings
 from app.services.yaya_agent_config import YayaSettings
 from app.voice_gateway import VoiceGateway
 
-def exercise(driver, dist, variant, default_off, headed):
+def exercise(driver, dist, variant, default_off, headed, browser_channel):
     destination = "/mobile.html" if variant == "mobile" else "/"
     with tempfile.TemporaryDirectory() as scratch, MonkeyPatch.context() as mp:
         path = Path(scratch)
-        database.__wrapped__(path, mp)
+        config = DeviceConfig(True, tuple(token_bytes(32) for _ in KEY_NAMES))
+        seed_device_database(path, mp, config)
         with closing(connect()) as conn, conn:
             conn.execute("UPDATE story_versions SET approved_page_media_json='{}' WHERE id=1")
             conn.execute("UPDATE story_pages SET image_ref='' WHERE version_id=1")
@@ -51,7 +54,7 @@ def exercise(driver, dist, variant, default_off, headed):
                 mp.setattr(cls, name, tripwire)
         app = create_app(Settings(), SpeechSettings(), yaya_settings=YayaSettings(), isolated_device_routes=True)
         with local_app(path, application=app, static_directory=dist) as (origin, pin), ExitStack() as resources:
-            browser = driver.chromium.launch(channel="chrome", headless=not headed,
+            browser = driver.chromium.launch(channel=browser_channel, headless=not headed,
                                              args=["--ignore-certificate-errors-spki-list=" + pin])
             resources.callback(browser.close)
             settings = driver.devices["iPhone 13"] if variant == "mobile" else {"viewport": {"width": 1440, "height": 980}}
@@ -205,6 +208,21 @@ def exercise(driver, dist, variant, default_off, headed):
                 held_responses.append((route, forward_issue(route)))
 
             page.route("**/api/v1/devices/pairing-sessions", hold_issued_response)
+            # Deliver the final delayed response even if this transport ignores abort on unmount.
+            page.evaluate("""endpoint => {
+                const originalFetch = window.fetch;
+                window.fetch = (input, options) => {
+                    if (input === endpoint && options?.method === 'POST') {
+                        const {signal, ...withoutSignal} = options;
+                        return originalFetch(input, withoutSignal);
+                    }
+                    return originalFetch(input, options);
+                };
+                window.restoreTestFetch = () => {
+                    window.fetch = originalFetch;
+                    delete window.restoreTestFetch;
+                };
+            }""", PAIRINGS)
             button("签发一次性领取码").click()
             deadline = time.monotonic() + 5
             while not held_responses and time.monotonic() < deadline:
@@ -214,11 +232,12 @@ def exercise(driver, dist, variant, default_off, headed):
             assert held_response.status_code == 201
             page.evaluate("location.hash = '#home'")
             expect(panel).to_have_count(0)
-            try:
+            with page.expect_response(lambda response: response.url == origin + PAIRINGS
+                                      and response.request.method == "POST") as delivered:
                 held_route.fulfill(status=held_response.status_code, headers=dict(held_response.headers),
                                    body=held_response.content)
-            except Error:
-                pass  # Unmount may already have aborted the outgoing fetch.
+            assert delivered.value.status == 201 and delivered.value.finished() is None
+            page.evaluate("window.restoreTestFetch()")
             page.unroute("**/api/v1/devices/pairing-sessions", hold_issued_response)
             page.goto(origin + destination + "#reader/1")
             expect(panel.get_by_text("配对状态：等待领取")).to_be_visible()
@@ -243,9 +262,11 @@ if __name__ == "__main__":
     parser.add_argument("variant", choices=["desktop", "mobile"])
     parser.add_argument("--default-off", action="store_true")
     parser.add_argument("--headed", action="store_true")
+    parser.add_argument("--browser-channel", choices=["chrome", "chromium"], default="chrome")
     args = parser.parse_args()
     dist = args.dist.resolve()
     if not all((dist / entry).is_file() for entry in ("index.html", "mobile.html")):
         parser.error("dist must contain the built desktop and mobile entries")
     with sync_playwright() as driver:
-        print(json.dumps(exercise(driver, dist, args.variant, args.default_off, args.headed), ensure_ascii=False))
+        print(json.dumps(exercise(driver, dist, args.variant, args.default_off, args.headed,
+                                  args.browser_channel), ensure_ascii=False))

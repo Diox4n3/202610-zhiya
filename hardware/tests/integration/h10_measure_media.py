@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 from random import Random
+from secrets import token_bytes
 import statistics
 import sys
 import tempfile
@@ -16,15 +17,17 @@ sys.path[:0] = [str(ROOT / name) for name in ("backend", "backend/tests")]
 from PIL import Image
 from pytest import MonkeyPatch
 from test_device_a2_a3_integration import (
-    ASSIGNMENT, MEDIA, claim_http, client, database, device_headers,
+    ASSIGNMENT, MEDIA, claim_http, client, device_headers, seed_device_database,
 )
 from app.db.connection import connect
+from app.services.device_auth import DeviceConfig, KEY_NAMES
 from app.services.story_media import _pin_store_root
 
 
 def main():
     with tempfile.TemporaryDirectory() as scratch, MonkeyPatch.context() as mp:
-        now = database.__wrapped__(Path(scratch), mp)
+        config = DeviceConfig(True, tuple(token_bytes(32) for _ in KEY_NAMES))
+        now = seed_device_database(Path(scratch), mp, config)
         pixels = Random(20).randbytes(3000 * 2000 * 3)
         source = BytesIO()
         Image.frombytes("RGB", (3000, 2000), pixels).save(source, "JPEG", quality=88)
@@ -57,6 +60,14 @@ def main():
                     bodies.append(len(response.content))
                 timing[label] = {"count": len(elapsed), "p50ms": round(statistics.median(elapsed), 2),
                                  "maxMs": max(elapsed), "bodyBytes": max(bodies)}
+            assert response.headers["Content-Type"] == "image/jpeg"
+            assert response.headers["Cache-Control"] == "private, no-store"
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+            assert 0 < len(response.content) <= 256 * 1024
+            with Image.open(BytesIO(response.content)) as decoded:
+                decoded.load()
+                assert decoded.format == "JPEG" and decoded.mode == "RGB"
+                assert decoded.size == (400, 267) and not decoded.info.get("progressive")
             print(json.dumps({"sourceBytes": len(raw), "sourceDimensions": [3000, 2000], **timing}))
         finally:
             try:

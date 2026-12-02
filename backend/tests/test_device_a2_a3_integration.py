@@ -58,7 +58,7 @@ def claim_body(code, device=DEVICE, proof=PROOF):
 
 
 def assert_error(response, status, code, *, retryable=False):
-    assert response.status_code == status, response.text
+    assert response.status_code == status, f"expected HTTP {status}, got {response.status_code}"
     assert response.headers["Cache-Control"] == "private, no-store"
     envelope = response.json()
     assert set(envelope) == {"error", "requestId"}
@@ -71,7 +71,7 @@ def assert_error(response, status, code, *, retryable=False):
 
 
 def assert_data(response, status):
-    assert response.status_code == status, response.text
+    assert response.status_code == status, f"expected HTTP {status}, got {response.status_code}"
     assert response.headers["Cache-Control"] == "private, no-store"
     envelope = response.json()
     assert set(envelope) == {"data", "requestId"}
@@ -81,11 +81,15 @@ def assert_data(response, status):
 
 @pytest.fixture
 def database(tmp_path, monkeypatch):
+    return seed_device_database(tmp_path, monkeypatch, CONFIG)
+
+
+def seed_device_database(tmp_path, monkeypatch, config):
     path = tmp_path / "device.sqlite3"
     path.touch()
     monkeypatch.setenv("ZHIYA_DB_PATH", str(path))
     monkeypatch.setenv("ZHIYA_DEVICE_API_ENABLED", "true")
-    for name, key in zip(KEY_NAMES, KEYS, strict=True):
+    for name, key in zip(KEY_NAMES, config.keys, strict=True):
         monkeypatch.setenv(name, base64url(key))
     now = int(time.time() * 1000)
     with closing(connect()) as db, db:
@@ -115,7 +119,7 @@ def database(tmp_path, monkeypatch):
             response_json,page_no,event_type,result_status,revision_after,created_at) VALUES
             (1,1,1,NULL,'fixture','{}',1,'STARTED','SUCCESS',1,1),
             (2,2,1,NULL,'fixture','{}',2,'STARTED','SUCCESS',1,1)""")
-        enable_isolated_gate(db, CONFIG)
+        enable_isolated_gate(db, config)
     return now
 
 
