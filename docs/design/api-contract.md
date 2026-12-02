@@ -221,7 +221,9 @@ API-025 在 TEMPLATE 模式下选择覆盖整个请求年龄段的授权模板�
 
 API-025 和 API-025c 接受 `illustrationMode`（AI、TEMPLATE、NONE）。仅 TEMPLATE 为新增页使用审核过的模板，NONE 只生成新增正文。旧调用方的 `generateIllustrations: true` 映射 AI，false 或省略映射 TEMPLATE。同义的新旧参数复用同一个请求摘要，冲突参数返回 422。续写前文配图沿用已冻结的内容。
 
-创作工坊可通过 `GET /api/v1/health?includeIllustration=true` 读取 `data.illustration.status`。`AVAILABLE` 表示配置校验通过，已知的 Qwen 生图型号通过 `model` 返回。配置缺失或无效时返回 `NOT_CONFIGURED`。能力查询只读取配置，不调用供应商，响应禁用缓存。
+创作工坊通过 `GET /api/v1/health?includeIllustration=true` 读取 `data.illustration.status`。配置无效为 `NOT_CONFIGURED`，配置完整且无近期探测结果为 `CONFIGURED`。同一配置最近一小时内实际生成、下载并成功解码为 `AVAILABLE`，探测失败为 `UNAVAILABLE`。普通查询不产生供应商调用，响应禁用缓存，已知 Qwen 生图型号可通过 `model` 读取。
+
+内容管理员可显式提交 `POST /api/v1/admin/illustration-probe`，须携带现有管理员会话、CSRF 令牌及 JSON `{"confirmCharge":true}`。每次最多请求一张合成场景图片，可能收费。响应体的 `data.status` 为探测结果。全库每小时仅允许发起一次，重复调用返回 429，重启后继续计数。探测不保存图片或创建绘本。
 
 API-025 的 `data.illustration` 记录新增页配图模式与结果。选择 AI 后，失败或结果未知的页返回 `imageRef: null`，`illustration.status=INCOMPLETE`，并附 `missingPageNumbers` 和原因。合格的正文、成功的 AI 插画与已冻结的续写前文均保留。API-026 对缺图的 AI 草稿返回 409 `ILLUSTRATIONS_INCOMPLETE`。历史回执可能含 `FALLBACK` 或缺少插画字段。
 
@@ -236,6 +238,8 @@ API-025 在文本模型调用前检查故事素材，在保存草稿和调用生
 API-026 只批准同一绘本的续写。源快照中相邻的两页必须由源版本的默认后继或已审核分支连接。快照修订号不得超前，与源会话修订号相同时，当前页和已读路径也须一致。源会话已推进时，按该修订号之前及当次的阅读事件还原路径。与当时实际进度一致的旧快照仍可批准并从头阅读。按源路径逐页继承正文与已冻结的配图，每个决策节点至少有两个不同的目标页。配图对应的内容摘要随版本审批提交。
 
 异步工坊任务回执的 `pages` 提供新增页的最终页码、状态、失败原因和是否可重试。生成中的 AI 页依次可为 PENDING、GENERATING，完成后为 SUCCEEDED、FAILED 或 UNKNOWN。API-025f 成功受理返回 202，已受理的同页仍返回 202。跨家长访问或草稿已离开审核态时返回 404，无可用重试时返回 409。补画成功后 API-025b 和 API-025e 返回新的 `illustrationReviewToken`，API-026 要求提交该值以核对家长查看的插画版本。未改图的草稿仍可使用原审批请求。
+
+所选角色未能补入正文时，家长回执中该页返回 `reason=MISSING_STORY_ROLE`、`retryable=false`。家长返回创作条件后重新提交生成草稿。管理员诊断保留自动补写失败的具体原因。
 
 持久化创作任务对无效的新增页至多自动修复一次插画描述与出镜名单，合格正文和其他页的图片保留。可补救的元数据失败页与明确限流的图片请求可从同一草稿发起单页重画。新版 AI 任务在 API-026 提交完整的 `reviewedPageNumbers`，重画后的草稿还需最新的 `illustrationReviewToken`。字段检查、修复与恢复规则见[创作工坊持久化任务](workshop-generation-jobs.md)。
 

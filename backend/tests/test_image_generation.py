@@ -27,6 +27,50 @@ def provider_response(content):
     return httpx.Response(200, json={"output": {"choices": [{"message": {"content": content}}]}})
 
 
+@pytest.mark.parametrize("valid", [False, True])
+def test_admin_probe_requires_a_decodable_image_and_never_pins_it(monkeypatch, valid):
+    from io import BytesIO
+    from PIL import Image
+    from app.services.illustration_probe import run_probe
+
+    png = BytesIO()
+    Image.new("RGB", (8, 8), "green").save(png, format="PNG")
+    calls = []
+    def handler(request):
+        calls.append(request.method)
+        if request.method == "POST":
+            return provider_response([{"image": f"{RESULT_BASE}/test.png"}])
+        assert "authorization" not in request.headers
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=png.getvalue() if valid else b"bad")
+
+    mock_provider(monkeypatch, handler)
+    monkeypatch.setattr(image_generation, "pin_generated_illustrations", lambda _: pytest.fail("Probe pinned an image"))
+    assert asyncio.run(run_probe(SETTINGS)) == ("AVAILABLE" if valid else "UNAVAILABLE")
+    assert calls == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("first_failure", ["connection", 502, 503, 504])
+def test_download_retry_reuses_the_same_generated_image(monkeypatch, first_failure):
+    calls = []
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.method == "POST":
+            return provider_response([{"image": f"{RESULT_BASE}/one.png"}])
+        assert "authorization" not in request.headers
+        if len(calls) == 2:
+            if first_failure == "connection":
+                raise httpx.ConnectError("transient test connection failure", request=request)
+            return httpx.Response(first_failure)
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=b"sample")
+    mock_provider(monkeypatch, handler)
+    monkeypatch.setattr(image_generation, "pin_generated_illustrations", lambda images: images)
+    measures = {}
+    assert asyncio.run(image_generation.generate_story_illustrations(
+        SETTINGS, ["草地上的篮子"], page_casts=[{}], diagnostics=measures, **BRIEF)) == [b"sample"]
+    assert [method for method, _ in calls] == ["POST", "GET", "GET"] and calls[1] == calls[2]
+    assert measures["downloadAttempts"] == 2 and measures["downloadBytes"] == 6
+
+
 @pytest.mark.parametrize("model, supports_negative_prompt", [
     ("qwen-image-3.0", True),
     ("qwen-image-3.0-pro", True),
@@ -179,7 +223,7 @@ def test_turbo_rejects_download_over_eight_mib_before_media_pinning(monkeypatch)
     assert calls == ["POST", "GET"]
 
 
-@pytest.mark.parametrize("failure", [401, 403, 429, 500, 502, 503, "download", "decode", "timeout", "partial"])
+@pytest.mark.parametrize("failure", [401, 403, 404, 429, 500, 502, 503, "download", "expired", "decode", "timeout", "partial"])
 def test_provider_failures_are_reported_as_illustration_errors(monkeypatch, failure):
     from io import BytesIO
 
@@ -204,6 +248,8 @@ def test_provider_failures_are_reported_as_illustration_errors(monkeypatch, fail
         downloads.append(request.url.path)
         if failure == "download":
             return httpx.Response(502)
+        if failure == "expired":
+            return httpx.Response(403)
         return httpx.Response(200, headers={"content-type": "image/png"},
                               content=b"not an image" if failure == "decode" else png.getvalue())
 
@@ -213,24 +259,34 @@ def test_provider_failures_are_reported_as_illustration_errors(monkeypatch, fail
         monkeypatch.setattr(image_generation, "pin_generated_illustrations", lambda _: pytest.fail("Media was pinned"))
     expected = {
         401: "IMAGE_AUTH_FAILED", 403: "IMAGE_AUTH_FAILED", 429: "IMAGE_RATE_LIMITED",
-        "download": "IMAGE_DOWNLOAD_FAILED", "decode": "IMAGE_DECODE_FAILED", "timeout": "IMAGE_PROVIDER_TIMEOUT",
+        "download": "IMAGE_DOWNLOAD_FAILED", "expired": "IMAGE_DOWNLOAD_FAILED",
+        "decode": "IMAGE_DECODE_FAILED", "timeout": "IMAGE_PROVIDER_TIMEOUT",
     }.get(failure, "IMAGE_PROVIDER_ERROR")
     events = []
     token = operational_events.capture.set(events)
+    measures = {}
     try:
         with pytest.raises(image_generation.ImageGenerationError, match="^Illustration generation failed$") as result:
             asyncio.run(image_generation.generate_story_illustrations(
-                SETTINGS, scenes, page_casts=[{} for _ in scenes], **BRIEF,
+                SETTINGS, scenes, page_casts=[{} for _ in scenes], diagnostics=measures, **BRIEF,
             ))
     finally:
         operational_events.capture.reset(token)
     assert result.value.code == expected
+    if isinstance(failure, int):
+        assert measures["httpStatus"] == failure and "downloadHttpStatus" not in measures
+    if failure == "decode":
+        assert measures["downloadHttpStatus"] == 200 and measures["decoded"] is False
     outcomes = [(service, outcome) for _, service, outcome, *_ in events]
     assert outcomes.count(("IMAGE_BATCH", "FAILED")) == 1
     assert outcomes.count(("IMAGE_PAGE", "FAILED")) == (0 if failure == "decode" else 1)
     assert sum(service == "IMAGE_PAGE" for service, _ in outcomes) == len(scenes)
     assert len(requests) == len(scenes)
-    assert len(downloads) == int(failure in ("download", "decode", "partial"))
+    if failure == "download":
+        assert downloads == ["/1.png", "/1.png"]
+        assert measures["downloadAttempts"] == 2 and measures["downloadHttpStatus"] == 502
+    else:
+        assert len(downloads) == int(failure in ("expired", "decode", "partial"))
 
 
 @pytest.mark.parametrize("fail_again", [False, True])

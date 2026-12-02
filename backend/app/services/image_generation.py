@@ -119,23 +119,32 @@ async def _generate_page(client: httpx.AsyncClient, settings: ImageSettings, art
     measures["resultUrlValid"] = True
     started = perf_counter()
     try:
-        async with client.stream("GET", url) as image:
-            measures["downloadHttpStatus"] = image.status_code
-            image.raise_for_status()
-            content_type = image.headers.get("content-type", "").partition(";")[0].strip().lower()
-            if content_type not in ("image/png", "image/jpeg", "image/webp", "application/octet-stream"):
-                raise ImageGenerationError("IMAGE_DOWNLOAD_FAILED")
-            data = bytearray()
-            async for chunk in image.aiter_bytes(chunk_size=65536):
-                if len(data) + len(chunk) > MAX_IMAGE_BYTES:
-                    raise ImageGenerationError("IMAGE_DOWNLOAD_FAILED")
-                data.extend(chunk)
+        for attempt in (1, 2):
+            measures["downloadAttempts"] = attempt
+            try:
+                async with client.stream("GET", url) as image:
+                    measures["downloadHttpStatus"] = image.status_code
+                    if attempt == 1 and image.status_code in (502, 503, 504):
+                        continue
+                    image.raise_for_status()
+                    content_type = image.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    if content_type not in ("image/png", "image/jpeg", "image/webp", "application/octet-stream"):
+                        raise ImageGenerationError("IMAGE_DOWNLOAD_FAILED")
+                    data = bytearray()
+                    async for chunk in image.aiter_bytes(chunk_size=65536):
+                        if len(data) + len(chunk) > MAX_IMAGE_BYTES:
+                            raise ImageGenerationError("IMAGE_DOWNLOAD_FAILED")
+                        data.extend(chunk)
+                measures["downloadBytes"] = len(data)
+                return bytes(data)
+            except httpx.TransportError:
+                # Only repeat the same uncredentialed GET, under the original deadline.
+                if attempt == 2:
+                    raise ImageGenerationError("IMAGE_DOWNLOAD_FAILED") from None
     except httpx.HTTPError:
         raise ImageGenerationError("IMAGE_DOWNLOAD_FAILED") from None
     finally:
         measures["downloadMs"] = int((perf_counter() - started) * 1000)
-    measures["downloadBytes"] = len(data)
-    return bytes(data)
 
 
 @observe_image("IMAGE_BATCH")
@@ -179,6 +188,7 @@ async def generate_story_illustrations(
                 raise ImageGenerationError("IMAGE_DECODE_FAILED") from None
             except (MediaDependencyError, OSError):
                 # Retry the local save with the same bytes. Never repeat the provider POST.
+                measures[0]["decoded"] = True
                 assets = await run_in_threadpool(pin_generated_illustrations, data)
             measures[0]["decoded"] = True
     except ExceptionGroup as group:
