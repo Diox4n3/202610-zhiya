@@ -59,6 +59,10 @@ class MediaDependencyError(RuntimeError):
     """The media source or the version snapshot store is temporarily unavailable."""
 
 
+class GeneratedImageDecodeError(MediaDependencyError):
+    """Bytes returned by the image provider are unsuitable for storage."""
+
+
 def verify_and_detect_image(data: bytes) -> str | None:
     """Return the actual MIME type only after verifying the container and decoding every frame."""
     try:
@@ -631,13 +635,17 @@ def _template_candidates(age_band: str, topic: str, page_count: int,
 
 def _resolve_template_illustrations(
     age_band: str, topic: str, page_count: int, *, carried_count: int, allow_partial: bool,
+    page_indexes: list[int] | None = None,
 ) -> list[tuple[str, VerifiedSource | None]]:
     """Select one template by readable new pages, preserving their positions and verified bytes."""
     root, _ = ensure_media_dependencies()
     best = []
     best_count = 0
+    required_count = page_count if page_indexes is None else len(page_indexes)
     for assets in _template_candidates(age_band, topic, page_count, carried_count):
-        if len(assets) <= best_count or (not allow_partial and len(assets) < page_count):
+        if page_indexes is not None:
+            assets = [assets[index] for index in page_indexes if index < len(assets)]
+        if len(assets) <= best_count or (not allow_partial and len(assets) < required_count):
             continue
         images = []
         for ref, _ in assets:
@@ -649,7 +657,7 @@ def _resolve_template_illustrations(
                 break
             images.append((ref, source))
         count = sum(source is not None for _, source in images)
-        if count == page_count:
+        if count == required_count:
             return images
         if allow_partial and count > best_count:
             best, best_count = images, count
@@ -667,18 +675,19 @@ def select_template_illustrations(age_band: str, topic: str, page_count: int, *,
 
 
 def pin_generation_illustrations(age_band: str, topic: str, new_page_count: int,
-                                 carried_count: int) -> list[dict | None]:
+                                 carried_count: int, *, page_indexes: list[int] | None = None) -> list[dict | None]:
     """Pin new illustrations before returning their keys. Custom-root continuations allow placeholders."""
     optional = carried_count > 0 and bool(os.environ.get("ZHIYA_MEDIA_ROOT", "").strip())
     selected = _resolve_template_illustrations(age_band, topic, new_page_count,
-                                               carried_count=carried_count, allow_partial=optional)
+                                               carried_count=carried_count, allow_partial=optional, page_indexes=page_indexes)
     store = _pin_store_root()
     try:
         images = [_pin_verified_asset(store, source, raw_ref=ref) for ref, source in selected]
     except OSError as exc:
         raise MediaDependencyError("Page image storage is unavailable") from exc
     ensure_generation_illustrations_readable(images)
-    return images + [None] * (new_page_count - len(images))
+    count = new_page_count if page_indexes is None else len(page_indexes)
+    return images + [None] * (count - len(images))
 
 
 def ensure_generation_illustrations_readable(images: list[dict | None]) -> None:
@@ -693,12 +702,12 @@ def pin_generated_illustrations(images: list[bytes]) -> list[dict]:
         try:
             with Image.open(BytesIO(data), formats=IMAGE_FORMATS) as image:
                 if max(image.size) > 2048 or getattr(image, "is_animated", False):
-                    raise MediaDependencyError("Unexpected generated image dimensions or frames")
+                    raise GeneratedImageDecodeError("Unexpected generated image dimensions or frames")
         except (OSError, ValueError, Image.DecompressionBombError):
-            raise MediaDependencyError("Generated image could not be decoded") from None
+            raise GeneratedImageDecodeError("Generated image could not be decoded") from None
         media_type = verify_and_detect_image(data)
         if media_type is None:
-            raise MediaDependencyError("Generated image could not be decoded")
+            raise GeneratedImageDecodeError("Generated image could not be decoded")
         verified.append((data, media_type))
     store = _pin_store_root()
     result = []
