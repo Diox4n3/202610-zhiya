@@ -151,6 +151,15 @@ jobs:
           path: ${{ runner.temp }}/yaya-views/loading-*.png
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reading-sticker-views
+          path: |
+            ${{ runner.temp }}/yaya-views/parent-child-*.png
+            ${{ runner.temp }}/yaya-views/child-solo-*.png
+            ${{ runner.temp }}/yaya-browser.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Check static and editable text in Chrome caret browsing
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
