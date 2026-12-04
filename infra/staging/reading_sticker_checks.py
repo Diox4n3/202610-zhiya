@@ -109,15 +109,15 @@ def check_solo_turns(browser, origin, client, profile, wires, screenshots):
             card.get_by_role("button", name=f"选择{label}表情").click()
             bubbles = card.locator(".reader-conversation-child")
             before = bubbles.count()
-            pending = []
-            page.route(f"**/api/v1{route}/events", lambda intercepted: pending.append(intercepted), times=1)
+            def confirm_pending_bubble(intercepted):
+                expect(bubbles).to_have_count(before + 1)
+                expect(bubbles.last.get_by_alt_text(label)).to_be_visible()
+                intercepted.continue_()
+
+            page.route(f"**/api/v1{route}/events", confirm_pending_bubble, times=1)
             with page.expect_response(is_write(route + "/events", "ANSWER")) as response:
                 target = card.get_by_role("button", name=option, exact=True) if combined else card.get_by_role("button", name="发送表情")
                 target.click()
-                expect(bubbles).to_have_count(before + 1)
-                expect(bubbles.last.get_by_alt_text(label)).to_be_visible()
-                assert len(pending) == 1
-                pending[0].continue_()
             receipt = response.value.json()["data"]
             assert response.value.status == 201 and receipt["segments"][-1]["sticker_code"] == code
             if combined:
@@ -187,9 +187,10 @@ def check_turns(origin, client, profile, voice, wires, screenshots):
             expect(bubbles).to_have_count(before + sum(not s.get("sameMessage") for s in parts))
             last = page.locator(".reader-conversation li").last
             expect(last).to_contain_text(reply)
-            expect(last.locator("img")).to_have_count(int(code is not None))
+            expect(last.locator("img.reader-message-avatar")).to_have_count(1)
+            art = last.locator(".reader-message-body img")
+            expect(art).to_have_count(int(code is not None))
             if code:
-                art = last.locator("img")
                 expect(art).to_have_js_property("complete", True)
                 assert art.evaluate("img => img.naturalWidth > 0")
             if screenshots and index in (1, 3):
