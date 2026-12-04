@@ -19,6 +19,9 @@ from app.services import device_asr_draft as asr
 from app.services import device_tts_draft as tts
 from app.services.device_auth import DeviceAuthError, authenticate_device
 from app.services.device_voice_draft import read_asr_request
+from app.services.device_reading import build_assignment
+from app.services.device_capability_draft import project_simulated_capabilities
+from app.services.device_execution_capability_draft import bind_execution, check_execution, check_original_key
 
 
 def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy, clock):
@@ -74,23 +77,64 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
         return dict(h,session=fields["readingSessionId"],page=fields["pageNumber"],
                     revision=fields["revision"],policy=voice_policy)
 
+    def snapshot(db,h,operation=None):
+        value=project_simulated_capabilities(db,config,settings,ask_policy=ask_policy,
+                                             voice_policy=voice_policy,**h)
+        if operation is not None and value["capabilities"].get(operation)!="AVAILABLE":
+            raise DeviceAuthError(403,"FORBIDDEN")
+        return value
+
+    def original(db,h,operation,original_key):
+        value=snapshot(db,h,operation)
+        principal=authenticate_device(db,config,required_scope="assignment:read",**h)
+        check_original_key(db,principal.generation,operation,original_key,value)
+
+    def finish_guard(db,h,operation,marker):
+        try:
+            check_execution(db,marker.execution_id,snapshot(db,h,operation))
+            return True
+        except DeviceAuthError:
+            # No delivery under a changed capability. The caller still closes
+            # the already committed simulated execution and ledger.
+            return False
+
     prefix="/api/v1/devices/me"
+
+    @app.get(prefix+"/assignment")
+    async def assignment(request:Request):
+        await read_body(request,False)
+        h=headers(request)
+        with transaction(True) as db:
+            value=build_assignment(db,config,**h)
+            value.update(snapshot(db,h))
+        return success(request,value,200)
 
     @app.post(prefix+"/questions")
     async def question(request:Request):
         h=headers(request)
         body=await read_body(request,True)
+        h=headers(request)
         with transaction(True) as db:
+            cap=snapshot(db,h,"ask")
             marker=ask.admit_simulation(db,config,settings,body=body,policy=ask_policy,**h)
+            bind_execution(db,marker.execution_id,cap)
         # Separate committed dispatch and result transactions. No actual call.
         with transaction(True) as db:
-            saved=results.commit_simulated_result(db,marker,config,settings,
-                                                   body=body,policy=ask_policy,**headers(request))
+            h=headers(request)
+            if finish_guard(db,h,"ask",marker):
+                saved=results.commit_simulated_result(db,marker,config,settings,
+                                                       body=body,policy=ask_policy,**h)
+            else:
+                ask.finish_simulated_ask(db,marker,config,settings,outcome="FAILED",
+                                        actual_micros=0,body=body,policy=ask_policy,**h)
+                saved=None
         if saved is None:
             raise DeviceAuthError(504,"REQUEST_OUTCOME_UNKNOWN")
-        with transaction() as db:
+        with transaction(True) as db:
+            h=headers(request)
+            original(db,h,"ask",body["clientEventId"])
             receipt=results.read_simulated_receipt(db,config,settings,key=body["clientEventId"],
-                                                     policy=ask_policy,**headers(request))
+                                                     policy=ask_policy,**h)
         if receipt["state"]!="SUCCEEDED" or receipt["result"] is None:
             raise DeviceAuthError(409,"SESSION_CONFLICT")
         return success(request,receipt["result"],201)
@@ -102,16 +146,24 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
         with transaction() as db:
             authenticate_device(db,config,required_scope="assignment:read",**h)
         original,fields=await read_asr_request(request)
-        scope=voice_scope(fields,headers(request))
+        h=headers(request)
+        scope=voice_scope(fields,h)
         with transaction(True) as db:
+            cap=snapshot(db,h,"asr")
             marker=asr.begin_asr(db,config,key=original,audio=fields["file"],**scope)
+            bind_execution(db,marker.execution_id,cap)
         with transaction(True) as db:
-            entry=asr.finish_asr(db,marker,config,**voice_scope(fields,headers(request)))
+            h=headers(request)
+            allowed=finish_guard(db,h,"asr",marker)
+            entry=asr.finish_asr(db,marker,config,outcome="SUCCEEDED" if allowed else "FAILED",
+                                 **voice_scope(fields,h))
         if entry is None:
             raise DeviceAuthError(504,"REQUEST_OUTCOME_UNKNOWN")
         transcripts.publish_after_commit(entry)
-        with transaction() as db:
-            receipt=asr.recover_asr(db,config,transcripts,key=original,**voice_scope(fields,headers(request)))
+        with transaction(True) as db:
+            h=headers(request)
+            check_execution(db,marker.execution_id,snapshot(db,h,"asr"))
+            receipt=asr.recover_asr(db,config,transcripts,key=original,**voice_scope(fields,h))
         if receipt["result"] is None:
             raise DeviceAuthError(409,"SESSION_CONFLICT")
         return success(request,receipt["result"],200)
@@ -121,16 +173,24 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
         h=headers(request)
         original=key(request)
         body=await read_body(request,True)
+        h=headers(request)
         with transaction(True) as db:
+            cap=snapshot(db,h,"tts")
             marker=tts.begin_tts(db,config,key=original,body=body,policy=voice_policy,**h)
+            bind_execution(db,marker.execution_id,cap)
         with transaction(True) as db:
-            entry=tts.finish_tts(db,marker,config,policy=voice_policy,**headers(request))
+            h=headers(request)
+            allowed=finish_guard(db,h,"tts",marker)
+            entry=tts.finish_tts(db,marker,config,policy=voice_policy,
+                                 outcome="SUCCEEDED" if allowed else "FAILED",**h)
         if entry is None:
             raise DeviceAuthError(504,"REQUEST_OUTCOME_UNKNOWN")
         audio.publish_after_commit(entry)
-        with transaction() as db:
+        with transaction(True) as db:
+            h=headers(request)
+            check_execution(db,marker.execution_id,snapshot(db,h,"tts"))
             receipt=tts.recover_tts(db,config,audio,key=original,body=body,
-                                    policy=voice_policy,**headers(request))
+                                    policy=voice_policy,**h)
         if receipt["result"] is None:
             raise DeviceAuthError(409,"SESSION_CONFLICT")
         return success(request,receipt["result"],201)
@@ -140,8 +200,12 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
         h=headers(request)
         original=key(request)
         await read_body(request,False)
-        with transaction() as db:
+        with transaction(True) as db:
             principal=authenticate_device(db,config,required_scope="assignment:read",**h)
+            if operation not in ("ask","asr","tts"):
+                raise DeviceAuthError(404,"RESOURCE_NOT_FOUND")
+            cap=snapshot(db,h,operation)
+            check_original_key(db,principal.generation,operation,original,cap)
             if operation=="ask":
                 data=results.read_simulated_receipt(db,config,settings,key=original,policy=ask_policy,**h)
             elif operation in ("asr","tts"):
@@ -162,10 +226,34 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
     async def media(request:Request,resource_key:str):
         h=headers(request)
         await read_body(request,False)
-        with transaction() as db:
-            wav=tts.read_audio(db,config,audio,resource_key=resource_key,policy=voice_policy,**h)
-        # This test harness has no production delivery authority. A future
-        # real response adapter must recheck at ASGI response-start.
-        return Response(wav,media_type="audio/wav",headers=NO_STORE)
+        def checked_audio():
+            with transaction(True) as db:
+                h=headers(request)
+                authenticate_device(db,config,required_scope="assignment:read",**h)
+                try:
+                    cap=snapshot(db,h,"tts")
+                    entry=audio.get(resource_key,h["now_ms"])
+                    if entry is None:
+                        raise DeviceAuthError(404,"RESOURCE_NOT_FOUND")
+                    check_execution(db,entry.marker.execution_id,cap)
+                    return tts.read_audio(db,config,audio,resource_key=resource_key,policy=voice_policy,**h)
+                except DeviceAuthError as exc:
+                    if exc.status in (401,503):
+                        raise
+                    raise DeviceAuthError(404,"RESOURCE_NOT_FOUND") from None
+        wav=checked_audio()
+
+        class CheckedAudioResponse(Response):
+            async def __call__(self,scope,receive,send):
+                try:
+                    if checked_audio()!=wav:
+                        raise DeviceAuthError(404,"RESOURCE_NOT_FOUND")
+                except DeviceAuthError as exc:
+                    denied=failure(request,exc)
+                    denied.headers["X-Content-Type-Options"]="nosniff"
+                    return await denied(scope,receive,send)
+                await super().__call__(scope,receive,send)
+
+        return CheckedAudioResponse(wav,media_type="audio/wav",headers=NO_STORE)
 
     return app

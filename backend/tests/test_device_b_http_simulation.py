@@ -12,6 +12,9 @@ from app.speech_config import SpeechSettings
 from app.services.yaya_agent_config import YayaSettings
 from app.services.device_voice_draft import VOICE_DDL, VoicePolicy
 from app.services.device_ask_result_draft import RESULT_DDL
+from app.db.device_b_migration import migrate_device_b_capabilities
+from app.services.device_capability_draft import set_simulated_gate
+from app.services.device_execution_capability_draft import EXECUTION_CAPABILITY_DDL
 from device_b_simulation_app import build_simulation_app
 from test_device_a2_a3_integration import database, client
 from test_device_ask_draft import authorized, CONFIG, SETTINGS, POLICY, BODY
@@ -26,8 +29,14 @@ VOICE=VoicePolicy(frozenset({"asr","tts"}),"voice-policy-test")
 def simulation(execution_db):
     headers,now=execution_db
     with closing(connect()) as db,db:
-        db.executescript(RESULT_DDL+VOICE_DDL)
+        db.executescript(RESULT_DDL+EXECUTION_CAPABILITY_DDL)
         path=Path(db.execute("PRAGMA database_list").fetchone()[2])
+    with closing(connect()) as db:
+        migrate_device_b_capabilities(db)
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        for operation in ("ask","asr","tts"):
+            set_simulated_gate(db,operation,True)
     grant(execution_db,"asr")
     grant(execution_db,"tts")
     ticks=[now]
@@ -119,3 +128,53 @@ def test_duplicate_header_invalid_upload_and_revoke(simulation):
         err(http.get(audio["audioUrl"],headers=headers),401,"AUTH_REQUIRED")
         with closing(connect()) as db:
             assert db.execute("SELECT count(*) FROM draft_device_paid_receipts").fetchone()[0]==1
+
+
+def change_gate(operation,enabled):
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        set_simulated_gate(db,operation,enabled)
+
+
+def test_capability_gate_and_old_receipt_never_revives(simulation):
+    create,headers,ticks=simulation
+    key=headers|{"Idempotency-Key":"tts-old"}
+    body={"readingSessionId":1,"pageNumber":1,"revision":1}
+    with create() as http:
+        first=data(http.get(PREFIX+"/assignment",headers=headers),200)
+        assert first["capabilities"]=={"ask":"AVAILABLE","asr":"AVAILABLE","tts":"AVAILABLE"}
+        result=data(http.post(PREFIX+"/voice/syntheses",headers=key,json=body),201)
+        change_gate("tts",False)
+        err(http.post(PREFIX+"/voice/syntheses",headers=headers|{"Idempotency-Key":"new"},json=body),403,"FORBIDDEN")
+        err(http.get(result["audioUrl"],headers=headers),404,"RESOURCE_NOT_FOUND")
+        change_gate("tts",True)
+        second=data(http.get(PREFIX+"/assignment",headers=headers),200)
+        assert second["capabilities"]==first["capabilities"]
+        assert second["revision"]==first["revision"]
+        assert second["capabilityRevision"]>first["capabilityRevision"]
+        err(http.get(PREFIX+"/paid-operations/tts",headers=key),404,"RESOURCE_NOT_FOUND")
+        err(http.get(result["audioUrl"],headers=headers),404,"RESOURCE_NOT_FOUND")
+        with closing(connect()) as db:
+            assert db.execute("SELECT count(*) FROM draft_device_paid_receipts").fetchone()[0]==1
+    with create() as restarted:
+        assert data(restarted.get(PREFIX+"/assignment",headers=headers),200)==second
+        err(restarted.get(PREFIX+"/paid-operations/tts",headers=key),404,"RESOURCE_NOT_FOUND")
+
+
+def test_regrant_same_voice_metadata_invalidates_old_ask_result(simulation):
+    create,headers,ticks=simulation
+    with create() as http:
+        reply=data(http.post(PREFIX+"/questions",headers=headers,json=BODY),201)
+        first=data(http.get(PREFIX+"/assignment",headers=headers),200)
+        key=headers|{"Idempotency-Key":BODY["clientEventId"]}
+        assert data(http.get(PREFIX+"/paid-operations/ask",headers=key),200)["result"]==reply
+        with closing(connect()) as db,db:
+            saved=tuple(db.execute("SELECT * FROM draft_device_voice_consents WHERE operation='tts'").fetchone())
+            db.execute("DELETE FROM draft_device_voice_consents WHERE operation='tts'")
+            db.execute("INSERT INTO draft_device_voice_consents VALUES (?,?,?,?,?,?)",saved)
+        after=data(http.get(PREFIX+"/assignment",headers=headers),200)
+        assert after["capabilities"]==first["capabilities"]
+        assert after["capabilityRevision"]==first["capabilityRevision"]+1
+        err(http.get(PREFIX+"/paid-operations/ask",headers=key),404,"RESOURCE_NOT_FOUND")
+        with closing(connect()) as db:
+            assert db.execute("SELECT count(*) FROM yaya_agent_calls").fetchone()[0]==1
