@@ -15,6 +15,7 @@ from app.services.device_paid_draft import QUESTIONS,transcription_request
 from app.services.device_pairing import valid_id,MAX_ID
 
 PREFIX="/api/v1/devices/me"
+ASSIGNMENT_TIMEOUT_MS=3000
 HARD_DEADLINE_MS=8000
 
 
@@ -84,28 +85,46 @@ class VirtualDevice:
         if response.status_code!=status:
             raise VirtualDeviceError("unexpected device status: "+str(response.status_code))
         doc=response.json()
-        if set(doc)!={"data","requestId"} or doc["requestId"]!=response.headers.get("x-request-id"):
+        if (not isinstance(doc,dict) or set(doc)!={"data","requestId"}
+                or not isinstance(doc["requestId"],str) or not doc["requestId"]
+                or doc["requestId"]!=response.headers.get("x-request-id")):
             raise VirtualDeviceError("invalid device response envelope")
         return doc["data"]
 
     def refresh(self):
         self.expire()
         started=self._clock()
-        value=self._data(self._send("GET","/assignment"),200)
-        if self._clock()-started>=HARD_DEADLINE_MS:
+        previous_start=self._last_snapshot
+        try:
+            value=self._data(self._send("GET","/assignment"),200)
+        except (httpx.TransportError,ValueError):
+            # No response or malformed JSON is not a fresh authorization.
+            self.clear_visible()
+            raise VirtualDeviceError("assignment unavailable or invalid") from None
+        except VirtualDeviceError:
+            self.clear_visible()
+            raise
+        elapsed=self._clock()-started
+        if (elapsed>=HARD_DEADLINE_MS or
+                (previous_start is not None and self._clock()-previous_start>=HARD_DEADLINE_MS)):
             self.clear_visible()
             raise VirtualDeviceError("assignment arrived after hard deadline")
+        if elapsed<0 or elapsed>=ASSIGNMENT_TIMEOUT_MS:
+            self.clear_visible()
+            raise VirtualDeviceError("assignment request deadline exceeded")
         if (not isinstance(value,dict) or not valid_id(value.get("readingSessionId"))
             or not valid_id(value.get("currentPage")) or type(value.get("revision")) is not int
             or not 0<=value["revision"]<=MAX_ID or type(value.get("capabilityRevision")) is not int
             or not 0<=value["capabilityRevision"]<=MAX_ID
-            or set(value.get("capabilities",{}))!={"ask","asr","tts"}
+            or not isinstance(value.get("capabilities"),dict)
+            or set(value["capabilities"])!={"ask","asr","tts"}
             or any(v not in ("AVAILABLE","UNAVAILABLE") for v in value["capabilities"].values())):
             self.clear_visible()
             raise VirtualDeviceError("invalid assignment")
         old=self._highest_snapshot
         if old is not None and (
             value["readingSessionId"]!=old["readingSessionId"] or value["revision"]<old["revision"]
+            or (value["revision"]==old["revision"] and value["currentPage"]!=old["currentPage"])
             or value["capabilityRevision"]<old["capabilityRevision"]
             or (value["capabilityRevision"]==old["capabilityRevision"] and value["capabilities"]!=old["capabilities"])):
             self.clear_visible()
@@ -120,7 +139,8 @@ class VirtualDevice:
         # Retain only non-content version metadata after a hard cutoff.
         self._highest_snapshot={k:value[k] for k in ("readingSessionId","currentPage","revision","capabilityRevision")}
         self._highest_snapshot["capabilities"]=dict(value["capabilities"])
-        self._last_snapshot=self._clock()
+        # The visibility lease starts when this GET was issued, not on receipt.
+        self._last_snapshot=started
         return value
 
     @staticmethod

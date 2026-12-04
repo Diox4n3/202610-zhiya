@@ -145,3 +145,117 @@ def test_slow_assignment_never_revives_private_content(simulation,monkeypatch):
         assert device.snapshot is None
         assert "page" not in device._highest_snapshot
         assert "currentPage" in device._highest_snapshot
+
+
+def test_assignment_lease_is_measured_from_request_start(simulation,monkeypatch):
+    create,headers,ticks=simulation
+    with create() as http:
+        device=VirtualDevice(http,headers["Authorization"],lambda:ticks[0])
+        real=http.request
+        start=ticks[0]
+        def delayed(method,path,**kwargs):
+            response=real(method,path,**kwargs)
+            ticks[0]+=2500
+            return response
+        monkeypatch.setattr(http,"request",delayed)
+        device.refresh()
+        assert device._last_snapshot==start
+        ticks[0]=start+7999
+        device.expire()
+        assert device.snapshot is not None
+        ticks[0]=start+8000
+        device.expire()
+        assert device.snapshot is None
+
+
+@pytest.mark.parametrize("delay,advance,message",[
+    (3000,0,"request deadline"),
+    (1000,7500,"hard deadline"),
+])
+def test_assignment_cannot_extend_expired_or_late_lease(simulation,monkeypatch,delay,advance,message):
+    create,headers,ticks=simulation
+    with create() as http:
+        device=VirtualDevice(http,headers["Authorization"],lambda:ticks[0])
+        device.refresh()
+        ticks[0]+=advance
+        real=http.request
+        def delayed(method,path,**kwargs):
+            response=real(method,path,**kwargs)
+            ticks[0]+=delay
+            return response
+        monkeypatch.setattr(http,"request",delayed)
+        with pytest.raises(VirtualDeviceError,match=message):
+            device.refresh()
+        assert device.snapshot is None
+        assert device._last_snapshot is None
+        monkeypatch.setattr(http,"request",real)
+        assert device.refresh()["revision"]==1
+
+
+@pytest.mark.parametrize("fault",[
+    503,422,403,404,"timeout","connect","json","envelope","capabilities","wrong-page","cache",
+])
+def test_assignment_failure_clears_private_state_preserves_original_key(simulation,monkeypatch,fault):
+    create,headers,ticks=simulation
+    with create() as http:
+        device=VirtualDevice(http,headers["Authorization"],lambda:ticks[0])
+        device.refresh()
+        device.transcribe(wav())
+        device.synthesize()
+        assert device.audio and device.transcript
+        original=device._begin("ask")
+        highest=device._highest_snapshot.copy()
+        real=http.request
+        def fail(method,path,**kwargs):
+            assert method=="GET" and path==PREFIX+"/assignment"
+            if fault=="timeout":
+                raise httpx.ReadTimeout("synthetic timeout")
+            if fault=="connect":
+                raise httpx.ConnectError("synthetic disconnect")
+            good=real(method,path,**kwargs)
+            private=dict(good.headers)
+            # Let HTTPX calculate the length for the injected body.
+            private.pop("content-length",None)
+            if isinstance(fault,int):
+                return httpx.Response(fault,headers=private,json={"error":{}})
+            if fault=="json":
+                return httpx.Response(200,headers=private,content=b"{")
+            if fault=="envelope":
+                return httpx.Response(200,headers=private,json=None,content=b"null")
+            doc=good.json()
+            if fault=="capabilities":
+                doc["data"]["capabilities"]=None
+            elif fault=="wrong-page":
+                doc["data"]["currentPage"]+=1
+            elif fault=="cache":
+                private["cache-control"]="public"
+            return httpx.Response(200,headers=private,json=doc)
+        monkeypatch.setattr(http,"request",fail)
+        with pytest.raises(VirtualDeviceError):
+            device.refresh()
+        assert device.snapshot is None and device.audio is None and device.transcript is None
+        assert device._last_snapshot is None and device._audio_expires_at is None
+        assert device.pending==original and device._highest_snapshot==highest
+        assert device._authorization==headers["Authorization"]
+        with pytest.raises(VirtualDeviceError):
+            device.synthesize()
+        if fault!="wrong-page":
+            monkeypatch.setattr(http,"request",real)
+            device.refresh()
+            assert device.pending==original and not device.blocked
+            assert device.audio is None and device.transcript is None
+
+
+def test_assignment_401_discards_credentials_and_pending(simulation,monkeypatch):
+    create,headers,ticks=simulation
+    with create() as http:
+        device=VirtualDevice(http,headers["Authorization"],lambda:ticks[0])
+        device.refresh()
+        device._begin("ask")
+        monkeypatch.setattr(http,"request",lambda *args,**kwargs:
+            httpx.Response(401,headers={"cache-control":"private, no-store"}))
+        with pytest.raises(VirtualDeviceError):
+            device.refresh()
+        assert device.snapshot is None and device.pending is None
+        assert device._authorization is None and device._highest_snapshot is None
+        assert device.blocked
