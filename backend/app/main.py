@@ -36,6 +36,7 @@ from app.services.voice_auth import GuardianVoiceAuthenticator
 from app.services.voice_media import VoiceMediaStore
 from app.services.reading_reports import recover_pending_reports
 from app.services.device_operations import maintain_devices
+from app.services.device_release import approved_a_route_registration
 from app.services import workshop_jobs
 from app.services.yaya_agent import YayaAgent
 from app.services.yaya_agent_config import YayaSettings
@@ -87,7 +88,7 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
                 while True:
                     await asyncio.sleep(30)
                     app.state.voice_media.expire()
-                    if isolated_device_routes:
+                    if app.state.device_routes_registered:
                         await asyncio.to_thread(maintain_devices)
             expiry_task = asyncio.create_task(expire_audio())
             workshop_task = asyncio.create_task(workshop_jobs.worker(app))
@@ -111,6 +112,8 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
     app.state.voice_media = VoiceMediaStore()
     app.state.speech_settings = speech_config
     app.state.isolated_device_routes = isolated_device_routes
+    # No automatic gate enable, schema install, or B route registration.
+    app.state.device_routes_registered = isolated_device_routes or approved_a_route_registration()
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):
@@ -193,8 +196,9 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
     app.include_router(reading_sessions_router)
     app.include_router(reading_history_router)
     app.include_router(guidance_router)
-    # Only explicit test/demo factory callers can mount; normal module app is unchanged.
-    if isolated_device_routes:
+    # Default public app is unchanged; A release registration needs separate
+    # explicit approval and usable keys. B routes remain unregistered.
+    if app.state.device_routes_registered:
         from app.api.v1.devices import router as device_router
         app.include_router(device_router)
 
