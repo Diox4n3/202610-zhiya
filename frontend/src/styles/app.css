@@ -722,6 +722,7 @@
       font-size: 12px;
       line-height: 18px;
     }
+    .library-filter-panel > .library-active-filters { margin-top: 12px; }
     .library-category-rows { display: grid; gap: 6px; margin-top: 4px; }
     .library-category-row { display: grid; gap: 7px; }
     .library-category-row:first-child { grid-template-columns: repeat(4, minmax(0, 1fr)); }
