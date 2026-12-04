@@ -184,7 +184,9 @@ def exercise(driver, dist, variant, default_off, headed, browser_channel):
                         page.wait_for_timeout(25)
                 assert synced is not None, "no passive response for committed device turn"
                 assert synced.headers.get("cache-control") == "private, no-store"
-                assert events[-1]["revision"] == committed["revision"]
+                assert synced.json()["data"]["session"]["revision"] == committed["revision"]
+                assert events[-1]["eventType"] == "PAGE_CHANGED"
+                assert events[-1]["pageNumber"] == 2
                 assert events[-1].get("source") == "DEVICE"
             finally:
                 page.remove_listener("response", collect_sync)
