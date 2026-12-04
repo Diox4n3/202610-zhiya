@@ -46,7 +46,9 @@ logger = logging.getLogger("zhiya.http")
 
 def create_app(settings: Settings | None = None, speech_settings: SpeechSettings | None = None,
                *, voice_auth: VoiceAuthenticator | None = None, yaya_settings: YayaSettings | None = None,
-               isolated_device_routes: bool = False) -> FastAPI:
+               isolated_device_routes: bool = False, sealed_device_b_routes: bool = False) -> FastAPI:
+    if sealed_device_b_routes and not isolated_device_routes:
+        raise ValueError("sealed B routes require explicit isolated A factory")
     config = settings if settings is not None else Settings.from_env()
     speech_config = speech_settings if speech_settings is not None else SpeechSettings.from_env()
     yaya_config = yaya_settings if yaya_settings is not None else YayaSettings.from_env()
@@ -112,6 +114,7 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
     app.state.voice_media = VoiceMediaStore()
     app.state.speech_settings = speech_config
     app.state.isolated_device_routes = isolated_device_routes
+    app.state.sealed_device_b_routes = sealed_device_b_routes is True
     # No automatic gate enable, schema install, or B route registration.
     app.state.device_routes_registered = isolated_device_routes or approved_a_route_registration()
 
@@ -201,6 +204,9 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
     if app.state.device_routes_registered:
         from app.api.v1.devices import router as device_router
         app.include_router(device_router)
+    if app.state.sealed_device_b_routes:
+        from app.api.v1.device_paid import router as paid_device_router
+        app.include_router(paid_device_router)
 
     return app
 
