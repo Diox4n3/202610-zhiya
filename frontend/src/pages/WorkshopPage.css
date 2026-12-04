@@ -48,8 +48,20 @@
 .workshop-page .eyebrow { color: var(--brown); font-size: 13px; font-weight: 700; letter-spacing: .04em; }
 
 .studio-home { max-width: 1420px; }
-.studio-landing { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(16px, 2vw, 32px); align-items: start; }
-.studio-desk { display: grid; min-width: 0; gap: 18px; }
+.studio-landing {
+  --studio-home-card-height: 478px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.studio-home-intro { grid-column: 1 / -1; }
+.studio-activity { display: grid; min-width: 0; height: var(--studio-home-card-height); gap: 18px; }
+.studio-activity > .creations { height: 100%; }
+.studio-history { grid-column: 1 / -1; min-width: 0; }
+@container story-studio (min-width: 960px) {
+  .studio-landing { grid-template-columns: minmax(0, 1.08fr) minmax(340px, .92fr); column-gap: clamp(20px, 2vw, 28px); }
+}
 .studio-home-intro {
   position: relative;
   display: flex;
@@ -62,7 +74,7 @@
 .studio-home-intro p:last-child { margin-top: 7px; color: var(--studio-ink); font-size: clamp(13px, 1.4vw, 17px); font-weight: 550; }
 .studio-home-art { display: block; flex: none; position: absolute; right: 0; bottom: 0; width: 57%; height: 100%; object-fit: contain; object-position: right bottom; mix-blend-mode: multiply; pointer-events: none; }
 .studio-home-intro > div { position: relative; z-index: 1; }
-.studio-entry-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(12px, 2vw, 26px); }
+.studio-entry-grid { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); height: var(--studio-home-card-height); gap: 18px; align-content: stretch; }
 .studio-entry {
   position: relative;
   isolation: isolate;
@@ -78,6 +90,7 @@
   color: var(--studio-ink);
   text-align: left;
 }
+.studio-entry { height: 100%; min-height: 0; }
 .studio-entry::after {
   content: '';
   position: absolute;
@@ -273,6 +286,10 @@
   .studio-home-intro { min-height: 106px; }
   .studio-home-intro > div { max-width: 73%; }
   .studio-home-art { right: 0; width: 44%; height: 60px; }
+  .studio-landing { --studio-home-card-height: auto; }
+  .studio-entry-grid { height: auto; grid-auto-rows: auto; }
+  .studio-entry { height: auto; min-height: 178px; }
+  .studio-activity { height: auto; }
   .studio-steps { padding: 2px 0 0; }
   .studio-steps li { font-size: 11px; }
   .studio-form, .studio-form.is-free, .studio-review-layout, .studio-review-layout.preview-only { grid-template-columns: minmax(0, 1fr); }
