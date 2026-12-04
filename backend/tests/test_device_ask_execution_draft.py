@@ -110,6 +110,9 @@ def test_unknown_retains_budget_and_no_late_commit(execution_db):
     assert states(marker)==("UNKNOWN",None,0)
     assert not finish(execution_db,marker)
     with pytest.raises(DeviceAuthError) as exc:
+        start(execution_db)
+    assert (exc.value.status,exc.value.code)==(504,"REQUEST_OUTCOME_UNKNOWN")
+    with pytest.raises(DeviceAuthError) as exc:
         start(execution_db,body=args(execution_db)["body"]|{"clientEventId":"changed"})
     assert exc.value.code=="PAID_SOURCE_UNRESOLVED"
     assert counts()==(1,1,1)

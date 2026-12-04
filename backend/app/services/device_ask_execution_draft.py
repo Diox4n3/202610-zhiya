@@ -55,9 +55,10 @@ def admit_simulation(db, config, settings, **kwargs):
         row, created = paid.reserve(db,binding(candidate),"ask",key,digest,now)
         if not created:
             # The original worker alone may advance. This path is read-only.
+            if row["state"]=="UNKNOWN":
+                raise DeviceAuthError(504,"REQUEST_OUTCOME_UNKNOWN")
             raise DeviceAuthError(409,"PAID_RESULT_UNAVAILABLE" if row["state"]=="SUCCEEDED"
                                   else "REQUEST_IN_PROGRESS" if row["state"] in ("RESERVED","DISPATCHED")
-                                  else "REQUEST_OUTCOME_UNKNOWN" if row["state"]=="UNKNOWN"
                                   else "SESSION_CONFLICT")
         execution = row["execution_id"]
         call_id = "device-draft-"+execution
