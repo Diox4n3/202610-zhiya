@@ -32,10 +32,11 @@ def authorized(client, database):
         for ddl in ledger.SCHEMA:
             db.execute(ddl)
         ledger.pin_new_session(db, SETTINGS, 1, 1)
-        ledger.grant_input_consent(1,1,database+60_000,notice_version=ledger.YAYA_CONSENT_NOTICE_VERSION,
-                                   connection=db,now_ms=database)
+        now = db.execute("SELECT claimed_at FROM device_pairings WHERE session_id=1 AND status='ACTIVE'").fetchone()[0] + 1
+        ledger.grant_input_consent(1,1,now+60_000,notice_version=ledger.YAYA_CONSENT_NOTICE_VERSION,
+                                   connection=db,now_ms=now)
         db.execute("UPDATE story_pages SET body_text='小兔在森林里散步。' WHERE version_id=1 AND page_no=1")
-    return ["Bearer "+claimed["accessToken"]],database+100
+    return ["Bearer "+claimed["accessToken"]],now
 
 
 def args(authorized, **changes):
