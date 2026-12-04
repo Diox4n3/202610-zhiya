@@ -51,7 +51,7 @@ def reject(status, code):
 
 
 def inspect_ask(db, config, settings, *, authorization, cookies, body, now_ms,
-                policy=SimulationPolicy()):
+                policy=SimulationPolicy(), for_receipt=False):
     """Resolve a candidate in the caller's SQLite snapshot. Never send anything."""
     # A read scope only authenticates the existing device. It does NOT grant ASK.
     principal = authenticate_device(db, config, authorization=authorization, cookies=cookies,
@@ -76,7 +76,7 @@ def inspect_ask(db, config, settings, *, authorization, cookies, body, now_ms,
         if not row or row["source_type"] != "LIBRARY":
             reject(403, "FORBIDDEN")
         page, rev = row["current_page_no"], row["revision"]
-        if (not valid_id(page) or type(rev) is not int or not 0 <= rev < MAX_ID
+        if (not valid_id(page) or type(rev) is not int or not 0 <= rev <= (MAX_ID if for_receipt else MAX_ID-1)
                 or page != body["pageNumber"] or rev != body["expectedRevision"]):
             reject(409, "SESSION_CONFLICT")
         visits = db.execute("""SELECT id,CASE WHEN event_type='BRANCH_CHOSEN'
