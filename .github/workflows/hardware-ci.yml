@@ -90,6 +90,7 @@ jobs:
           backend/tests/test_device_ask_draft.py
           backend/tests/test_device_ask_execution_draft.py
           backend/tests/test_device_ask_result_draft.py
+          backend/tests/test_device_asr_draft.py
           database/tests/test_database.py
       - name: Initialize and verify a disposable database
         shell: bash
