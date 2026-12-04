@@ -4,8 +4,10 @@ The harness uses the caller's disposable SQLite fixture, explicit synthetic
 policies and clock. No supplier gateway, provider callback, environment
 credential lookup, background worker or production network listener.
 """
+import asyncio
+import hashlib
 import sqlite3
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -26,7 +28,6 @@ from app.services.device_b_recovery_draft import recover_abandoned
 
 
 def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy, clock):
-    app=FastAPI()
     transcripts=asr.TranscriptCache()
     audio=tts.AudioCache()
 
@@ -46,17 +47,72 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
         finally:
             db.close()
 
+    # This bounded test-process maintenance does not run on every HTTP read.
+    # Changes in authority conservatively evict all optional RAM artifacts.
+    # Store only the digest, not a second copy of consent records or tokens.
+    authority_stamp=None
+
+    def maintain():
+        nonlocal authority_stamp
+        now=clock()
+        transcripts.expire(now)
+        audio.expire(now)
+        try:
+            with transaction(True) as db:
+                recover_abandoned(db,now)
+                digest=hashlib.sha256()
+                for query in (
+                    "SELECT * FROM draft_device_b_gate ORDER BY operation",
+                    "SELECT * FROM draft_device_voice_epochs ORDER BY profile_id",
+                    "SELECT profile_id,operation,generation,policy_generation,granted_at,expires_at FROM draft_device_voice_consents ORDER BY profile_id,operation",
+                    "SELECT profile_id,consent_generation,granted_at,expires_at,notice_version FROM yaya_agent_input_consents ORDER BY profile_id",
+                    "SELECT generation,status,auth_epoch,token_expires_at FROM device_pairings ORDER BY generation",
+                    "SELECT id,status,current_page_no,revision FROM reading_sessions ORDER BY id",
+                ):
+                    for row in db.execute(query):
+                        digest.update(repr(tuple(row)).encode())
+                    digest.update(b"\0")
+                stamp=digest.digest()
+            if authority_stamp is not None and stamp!=authority_stamp:
+                transcripts.clear()
+                audio.clear()
+            authority_stamp=stamp
+        except (sqlite3.Error,DeviceAuthError):
+            transcripts.clear()
+            audio.clear()
+            raise
+
+    async def maintenance_loop():
+        while True:
+            await asyncio.sleep(1)
+            try:
+                maintain()
+            except (sqlite3.Error,DeviceAuthError):
+                # Fail closed for RAM delivery; later tick can retry cleanup.
+                continue
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        maintain()
+        worker=asyncio.create_task(maintenance_loop())
+        try:
+            yield
+        finally:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+            transcripts.clear()
+            audio.clear()
+
+    app=FastAPI(lifespan=lifespan)
+    app.state.maintain=maintain
+    app.state.audio_cache=audio
+    app.state.transcript_cache=transcripts
+
     @app.middleware("http")
     async def context(request,call_next):
         request.state.request_id=uuid4().hex
         try:
-            now=clock()
-            transcripts.expire(now)
-            audio.expire(now)
-            # Recover only abandoned executions, never send. This is the
-            # disposable harness, not a production per-request maintenance plan.
-            with transaction(True) as db:
-                recover_abandoned(db,now)
             response=await call_next(request)
         except DeviceAuthError as exc:
             response=failure(request,exc)
@@ -124,6 +180,20 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
         h=headers(request)
         with transaction(True) as db:
             cap=snapshot(db,h,"ask")
+            digest=paid.question_request(body)
+            principal=authenticate_device(db,config,required_scope="assignment:read",**h)
+            existing=db.execute("""SELECT execution_id FROM draft_device_paid_receipts
+                WHERE generation=? AND operation='ask' AND client_key=?""",
+                (principal.generation,body["clientEventId"])).fetchone()
+            if existing:
+                check_execution(db,existing[0],cap)
+                replay=results.read_simulated_receipt(db,config,settings,key=body["clientEventId"],
+                    policy=ask_policy,expected_digest=digest,**h)
+                if replay["state"]=="SUCCEEDED" and replay["result"] is not None:
+                    return success(request,replay["result"],201)
+                if replay["state"]=="SUCCEEDED":
+                    raise DeviceAuthError(409,"PAID_RESULT_UNAVAILABLE")
+                raise DeviceAuthError(409,"SESSION_CONFLICT")
             marker=ask.admit_simulation(db,config,settings,body=body,policy=ask_policy,**h)
             bind_execution(db,marker.execution_id,cap)
         # Separate committed dispatch and result transactions. No actual call.
@@ -167,6 +237,7 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
                                  **voice_scope(fields,h))
         if entry is None:
             raise DeviceAuthError(504,"REQUEST_OUTCOME_UNKNOWN")
+        maintain()
         transcripts.publish_after_commit(entry)
         with transaction(True) as db:
             h=headers(request)
@@ -193,6 +264,7 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
                                  outcome="SUCCEEDED" if allowed else "FAILED",**h)
         if entry is None:
             raise DeviceAuthError(504,"REQUEST_OUTCOME_UNKNOWN")
+        maintain()
         audio.publish_after_commit(entry)
         with transaction(True) as db:
             h=headers(request)

@@ -95,7 +95,7 @@ def commit_simulated_result(db, marker, config, settings, *, actual_micros=0, **
     return result
 
 
-def read_simulated_receipt(db,config,settings,*,authorization,cookies,key,now_ms,policy):
+def read_simulated_receipt(db,config,settings,*,authorization,cookies,key,now_ms,policy,expected_digest=None):
     """Read only, by original key; revalidate current visit and original permission.
     No arbitrary body, no history, no budget reservation, no dispatch.
     """
@@ -118,6 +118,9 @@ def read_simulated_receipt(db,config,settings,*,authorization,cookies,key,now_ms
                           body={"pageNumber":current[0],"expectedRevision":current[1],
                                 "clientEventId":key,"inputText":question},
                           now_ms=now_ms,policy=policy,for_receipt=True)
+    paid._lookup(db,binding(candidate),"ask",key)
+    if expected_digest is not None and row["digest"]!=expected_digest:
+        _fail(409,"IDEMPOTENCY_CONFLICT")
     result=paid.receipt(db,binding(candidate),"ask",key)
     if result["state"]!="SUCCEEDED":
         return result

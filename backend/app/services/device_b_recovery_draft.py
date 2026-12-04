@@ -35,6 +35,9 @@ def recover_abandoned(db,now_ms):
         db.execute("""UPDATE yaya_agent_calls SET lease_until=0 WHERE lease_until>0 AND call_id IN (
             SELECT l.call_id FROM draft_ask_ledger_links l JOIN draft_device_paid_receipts r USING(execution_id)
             WHERE r.state='UNKNOWN')""")
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='draft_device_deleted_usage'").fetchone():
+            db.execute("""DELETE FROM draft_device_deleted_usage WHERE created_at<=?
+                AND (dispatched_at IS NULL OR dispatched_at<=?)""",(now_ms-60_000,now_ms-3_600_000))
     except BaseException:
         db.execute("ROLLBACK TO draft_b_recover")
         db.execute("RELEASE draft_b_recover")

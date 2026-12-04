@@ -66,7 +66,15 @@ def test_receipts_outlive_pairing_and_privacy_delete(final_db):
         assert db.execute("SELECT count(*) FROM draft_ask_ledger_links").fetchone()[0]==0
         assert db.execute("SELECT count(*) FROM draft_device_execution_capabilities").fetchone()[0]==0
         after=tuple(db.execute("SELECT guardian_tag,session_tag,ceiling_micros FROM yaya_agent_calls").fetchone())
-        assert after[:2]!=before[:2] and after[2]==before[2]
+        assert after[0]==before[0] and after[1]!=before[1] and after[2]==before[2]
+        assert tuple(db.execute("SELECT guardian_id,created_at,dispatched_at FROM draft_device_deleted_usage").fetchone())==(1,final_db[1],final_db[1])
+        from dataclasses import replace
+        from app.db import yaya_agent as ledger
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            reason,_=ledger.reserve_in_transaction(db,replace(SETTINGS,guardian_calls=1),
+                "other-session",1,99,100,1,ledger.input_consent(db,1)["consent_generation"],now_ms=final_db[1])
+            assert reason=="GUARDIAN_CALL_LIMIT"
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
 
 
@@ -77,3 +85,24 @@ def test_refuse_legacy_receipt_schema(authorized):
         with pytest.raises(sqlite3.Error):
             migrate_device_b_receipts(db)
         assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='draft_ask_ledger_links'").fetchone() is None
+
+
+def test_deleted_usage_preserves_family_limits(final_db,monkeypatch):
+    from app.services import device_paid_draft as paid
+    marker=start(final_db)
+    _,now=final_db
+    binding=paid.Binding("different-generation",1,2,1,2,2,1,"permit","source")
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        delete_session_rows(db,1)
+        monkeypatch.setattr(paid,"FAMILY_MINUTE_LIMIT",1)
+        with pytest.raises(DeviceAuthError) as exc:
+            paid.reserve(db,binding,"asr","new","digest",now)
+        assert exc.value.code=="RATE_LIMITED"
+        monkeypatch.setattr(paid,"FAMILY_HOUR_LIMIT",1)
+        with pytest.raises(DeviceAuthError) as exc:
+            paid.reserve(db,binding,"asr","new","digest",now+60_001)
+        assert exc.value.code=="RATE_LIMITED"
+        recover_abandoned(db,now+3_600_001)
+        assert db.execute("SELECT count(*) FROM draft_device_deleted_usage").fetchone()[0]==0
+        assert paid.reserve(db,binding,"asr","new","digest",now+3_600_001)[1]

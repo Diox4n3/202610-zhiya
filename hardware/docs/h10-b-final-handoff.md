@@ -24,3 +24,6 @@ B1 严格 DTO/WAV 与原键、跨代次设备额度；B2 真实 A Bearer/Agent p
 
 ## 验收命令（临时数据库，不启用供应商）
 见 .github/workflows/hardware-ci.yml 的 Python 测试及原有 CI；完整回归 python -B -m pytest -q -c backend/pytest.ini backend/tests database/tests。前端执行仓库原有 npm test/构建及硬件浏览器验收脚本。只使用虚构凭证和 provider tripwire，不设置真实密钥；不运行生产发布、云端供应商 smoke test 或真实语音。最终 CI 记录和本 PR 的最新 HEAD 为验收依据。
+
+## #179 审查修复（隔离候选）
+普通会话删除保留家长级预算标签与短期最小计数（无会话/请求/内容 ID），最迟按一分钟新键或一小时调用窗口清理；账户删除沿用现有账号擦除流程，计数表 FK 级联。ASK 原键先复核当前授权/能力/访页再比较摘要，成功返回原 201 data，不再因自身 revision 增长错误拒绝；异体 409。硬预算不可重试，pending GET 可按 3 秒 Retry-After 查询，pending POST 不自动重派。测试应用 lifespan 独立维护，周期1秒回收过期/撤销变化时保守清空所有可选 RAM，关闭时清空；新缓存发布前刷新维护基线。3秒查询间隔与1秒维护周期仅测试候选，不是生产签字值。正式账号擦除/跨进程策略、生产限流和供应商仍是发布阻塞。最终 CI 以修复后 HEAD 为准。

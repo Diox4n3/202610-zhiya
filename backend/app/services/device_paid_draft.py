@@ -174,9 +174,19 @@ def reserve(db, binding, op, key, digest, now):
     if (_count(db, "session_id=? AND "+charged, (binding.session_id,)) >= SESSION_LIMIT
             or _count(db, "session_id=? AND operation=? AND "+charged, (binding.session_id, op)) >= LIMITS[op]):
         fail(429, "PAID_BUDGET_EXHAUSTED")
-    if (_count(db, "guardian_id=? AND ((dispatched_at>? ) OR state='RESERVED')",
-               (binding.guardian_id, now-3_600_000)) >= FAMILY_HOUR_LIMIT
-            or _count(db, "guardian_id=? AND created_at>?", (binding.guardian_id, now-60_000)) >= FAMILY_MINUTE_LIMIT
+    hour = _count(db, "guardian_id=? AND ((dispatched_at>? ) OR state='RESERVED')",
+                  (binding.guardian_id, now-3_600_000))
+    minute = _count(db, "guardian_id=? AND created_at>?", (binding.guardian_id, now-60_000))
+    # Earlier B1 unit fixtures have no privacy archive; the final isolated
+    # migration always installs it. Count deleted sessions without retaining
+    # their private receipts or double-counting live rows.
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='draft_device_deleted_usage'").fetchone():
+        old = db.execute("""SELECT count(*) FILTER (WHERE dispatched_at>?),
+            count(*) FILTER (WHERE created_at>?) FROM draft_device_deleted_usage WHERE guardian_id=?""",
+            (now-3_600_000,now-60_000,binding.guardian_id)).fetchone()
+        hour += old[0]
+        minute += old[1]
+    if (hour >= FAMILY_HOUR_LIMIT or minute >= FAMILY_MINUTE_LIMIT
             or _count(db, clause+" AND created_at>?", (*source, now-SOURCE_INTERVAL_MS))):
         fail(429, "RATE_LIMITED")
     execution = secrets.token_hex(16)

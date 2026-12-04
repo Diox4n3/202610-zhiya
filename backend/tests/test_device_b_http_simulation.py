@@ -180,3 +180,60 @@ def test_regrant_same_voice_metadata_invalidates_old_ask_result(simulation):
         err(http.get(PREFIX+"/paid-operations/ask",headers=key),404,"RESOURCE_NOT_FOUND")
         with closing(connect()) as db:
             assert db.execute("SELECT count(*) FROM yaya_agent_calls").fetchone()[0]==1
+
+
+def test_ask_lost_response_replay_and_digest_conflict(simulation):
+    create,headers,ticks=simulation
+    with create() as http:
+        first=data(http.post(PREFIX+"/questions",headers=headers,json=BODY),201)
+        assert data(http.post(PREFIX+"/questions",headers=headers,json=BODY),201)==first
+        err(http.post(PREFIX+"/questions",headers=headers,json=BODY|{"inputText":"故事里有谁？"}),
+            409,"IDEMPOTENCY_CONFLICT")
+        with closing(connect()) as db:
+            assert db.execute("SELECT count(*) FROM yaya_agent_calls").fetchone()[0]==1
+            assert db.execute("SELECT count(*) FROM interaction_events WHERE event_type='ASK'").fetchone()[0]==1
+        change_gate("ask",False)
+        change_gate("ask",True)
+        err(http.post(PREFIX+"/questions",headers=headers,json=BODY),404,"RESOURCE_NOT_FOUND")
+
+
+def test_retry_semantics(simulation,monkeypatch):
+    from app.services import device_paid_draft as paid
+    from app.services import device_ask_execution_draft as ask
+    from test_device_ask_draft import args
+    create,headers,ticks=simulation
+    with create() as http:
+        monkeypatch.setattr(paid,"SESSION_LIMIT",0)
+        exhausted=http.post(PREFIX+"/questions",headers=headers,json=BODY)
+        err(exhausted,429,"PAID_BUDGET_EXHAUSTED")
+        assert exhausted.json()["error"]["retryable"] is False
+        assert "Retry-After" not in exhausted.headers
+        monkeypatch.setattr(paid,"SESSION_LIMIT",12)
+        cap=data(http.get(PREFIX+"/assignment",headers=headers),200)
+        from app.services.device_execution_capability_draft import bind_execution
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            marker=ask.admit_simulation(db,CONFIG,SETTINGS,**args(([headers["Authorization"]],ticks[0])))
+            bind_execution(db,marker.execution_id,cap)
+        original=headers|{"Idempotency-Key":BODY["clientEventId"]}
+        pending=http.get(PREFIX+"/paid-operations/ask",headers=original)
+        err(pending,409,"REQUEST_IN_PROGRESS")
+        assert pending.headers["Retry-After"]=="3" and pending.json()["error"]["retryable"] is True
+        replay=http.post(PREFIX+"/questions",headers=headers,json=BODY)
+        err(replay,409,"REQUEST_IN_PROGRESS")
+        assert replay.json()["error"]["retryable"] is False
+
+
+def test_maintenance_purges_revoked_audio_and_shutdown(simulation):
+    create,headers,ticks=simulation
+    with create() as http:
+        saved=data(http.post(PREFIX+"/voice/syntheses",headers=headers|{"Idempotency-Key":"purge-audio"},
+                    json={"readingSessionId":1,"pageNumber":1,"revision":1}),201)
+        key=saved["audioUrl"].rsplit("/",1)[1]
+        cache=http.app.state.audio_cache
+        assert cache.get(key,ticks[0]) is not None
+        with closing(connect()) as db,db:
+            db.execute("DELETE FROM draft_device_voice_consents WHERE operation='tts'")
+        http.app.state.maintain()
+        assert cache.get(key,ticks[0]) is None
+    assert cache.get(key,ticks[0]) is None

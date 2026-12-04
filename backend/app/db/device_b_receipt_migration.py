@@ -24,13 +24,26 @@ RECEIPT_DDL=DDL.replace(
     UNIQUE(generation, operation, client_key),"""
 )
 PRIVACY_DDL="""
+-- Only minimal family rate history survives ordinary session deletion.
+-- No request key, receipt ID, source, version, text, audio or session ID.
+CREATE TABLE IF NOT EXISTS draft_device_deleted_usage (
+    id INTEGER PRIMARY KEY,
+    guardian_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    dispatched_at INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS draft_deleted_usage_family ON draft_device_deleted_usage(guardian_id,created_at,dispatched_at);
 CREATE TRIGGER IF NOT EXISTS draft_paid_privacy_delete
 BEFORE DELETE ON draft_device_paid_receipts
-WHEN OLD.operation='ask'
 BEGIN
-    UPDATE yaya_agent_calls SET guardian_tag=lower(hex(randomblob(32))),
-        session_tag=lower(hex(randomblob(32)))
-    WHERE call_id IN (SELECT call_id FROM draft_ask_ledger_links WHERE execution_id=OLD.execution_id);
+    INSERT INTO draft_device_deleted_usage(guardian_id,created_at,dispatched_at)
+        SELECT OLD.guardian_id,OLD.created_at,OLD.dispatched_at
+        WHERE EXISTS (SELECT 1 FROM accounts WHERE id=OLD.guardian_id);
+    -- Keep the family budget tag until actual account erasure. Removing a
+    -- session is not account erasure; discard only its session lookup tag.
+    UPDATE yaya_agent_calls SET session_tag=lower(hex(randomblob(32)))
+    WHERE OLD.operation='ask' AND call_id IN
+        (SELECT call_id FROM draft_ask_ledger_links WHERE execution_id=OLD.execution_id);
 END;
 """
 TABLES=("draft_device_paid_receipts","draft_ask_ledger_links","draft_ask_results",
@@ -44,6 +57,8 @@ def migrate_device_b_receipts(db):
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='yaya_agent_calls' AND type='table'").fetchone():
             raise sqlite3.OperationalError("Agent ledger schema required")
+        # Replace the earlier isolated trigger atomically on repeated migration.
+        db.execute('DROP TRIGGER IF EXISTS draft_paid_privacy_delete')
         ddl=RECEIPT_DDL+LINK_DDL+RESULT_DDL+EXECUTION_CAPABILITY_DDL+PRIVACY_DDL
         if "REFERENCES accounts(id)" not in RECEIPT_DDL or "FOREIGN KEY(session_id,version_id)" not in RECEIPT_DDL:
             raise sqlite3.OperationalError("receipt DDL anchors changed")
