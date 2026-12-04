@@ -87,6 +87,7 @@ jobs:
           backend/tests/test_device_a1.py backend/tests/test_device_pairing_draft.py
           backend/tests/test_device_a2_a3_integration.py backend/tests/test_controlled_media.py
           backend/tests/test_device_paid_draft.py
+          backend/tests/test_device_ask_draft.py
           database/tests/test_database.py
       - name: Initialize and verify a disposable database
         shell: bash
