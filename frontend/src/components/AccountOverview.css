@@ -1,8 +1,6 @@
 .reading-hub, .hub-row { display: grid; gap: 14px; min-width: 0; }
 .hub-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .hub-row--family { grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); }
-.hub-row--shelf { grid-template-columns: minmax(0, 1.16fr) minmax(0, .84fr); }
-.hub-row--footprint { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); }
 .family-space .reading-hub .account-card {
   min-width: 0;
   margin: 0;

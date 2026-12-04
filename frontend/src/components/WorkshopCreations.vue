@@ -118,24 +118,27 @@ function chooseStatus(value) {
 </template>
 
 <style scoped>
-.creations { min-width: 0; padding: clamp(16px, 2vw, 26px); border: 1px solid var(--studio-border); border-radius: 12px; background: #fffdf7; color: var(--studio-ink); }
+.creations { min-width: 0; padding: clamp(18px, 2vw, 26px); border: 1px solid var(--studio-border); border-radius: 22px; background: rgba(255, 253, 248, .94); color: var(--studio-ink); box-shadow: var(--studio-shadow); }
 .creations-heading, .creation-filters, .creations-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.creations-heading { justify-content: space-between; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--studio-border); }
-.creations h2 { margin: 0; font: 750 21px/1.3 var(--font-story); }
-.creation-expand { border: 0; background: transparent; color: var(--studio-green-deep); padding: 8px 0 8px 8px; }
-.creation-filters { margin-top: 10px; }
-.creation-filters button { padding: 5px 7px; border: 0; border-radius: 4px; color: var(--studio-muted); background: transparent; }
-.creation-filters button[aria-pressed='true'] { color: var(--studio-green-deep); background: var(--studio-green-soft); }
-.creations-empty { display: flex; align-items: center; gap: 8px; padding-block: 16px; color: var(--studio-muted); }
+.creations-heading { justify-content: space-between; gap: 10px; padding-bottom: 15px; border-bottom: 1px solid var(--studio-border); }
+.creations h2 { margin: 0; color: var(--brown); font: 650 22px/1.3 var(--font-story); }
+.creation-expand { min-height: 34px; border: 0; border-radius: 999px; background: transparent; color: var(--studio-green-deep); padding: 6px 10px; font-size: 13px; font-weight: 600; }
+.creation-expand:hover { background: var(--studio-hover); }
+.creation-filters { margin-top: 12px; gap: 7px; }
+.creation-filters button { min-height: 34px; padding: 5px 12px; border: 1px solid transparent; border-radius: 999px; color: var(--brown); background: #f5ead9; font-size: 12px; transition: background-color .16s ease, transform .16s ease; }
+.creation-filters button:hover { background: #edddc8; transform: translateY(-1px); }
+.creation-filters button[aria-pressed='true'] { color: #fff; background: var(--studio-green); }
+.creations-empty { display: flex; align-items: center; gap: 8px; padding-block: 18px; color: var(--studio-muted); font-size: 13px; }
 .creation-list { display: grid; margin: 0; padding: 0; list-style: none; }
 .creation-card { display: grid; align-items: center; grid-template-columns: clamp(64px, 6vw, 86px) minmax(0, 1fr); gap: 12px; padding-block: 13px; border-bottom: 1px solid var(--studio-border); }
 .creation-art { display: grid; place-items: center; aspect-ratio: 4/3; background: #f1efdf; color: var(--studio-green-deep); border-radius: 4px; overflow: hidden; }
 .creation-art img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .creation-caption { display: grid; justify-items: start; align-content: center; gap: 6px; }
-.creation-caption strong { overflow-wrap: anywhere; color: var(--studio-ink); font: 700 1rem/1.4 var(--font-story); }
-.creation-status { flex: none; padding: 3px 5px; border: 0; border-radius: 5px; background: #3c443e; color: #fff; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.creation-caption strong { overflow-wrap: anywhere; color: var(--studio-ink); font: 600 1rem/1.4 var(--font-story); }
+.creation-status { flex: none; padding: 4px 8px; border: 0; border-radius: 999px; background: #3c443e; color: #fff; font-size: 11px; font-weight: 650; white-space: nowrap; }
 [data-status='PENDING_REVIEW'] .creation-status { background: #f7dbac; color: #71450d; }
 [data-status='APPROVED_PRIVATE'] .creation-status { background: var(--studio-green); }
-.creation-new { margin-top: 12px; width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px dashed #c2d0b9; border-radius: 6px; background: transparent; color: var(--studio-green-deep); font-weight: 650; }
+.creation-new { margin-top: 14px; width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px dashed #bfcdb7; border-radius: 14px; background: rgba(241, 245, 239, .62); color: var(--studio-green-deep); font-weight: 650; transition: background-color .16s ease, border-color .16s ease; }
+.creation-new:hover:not(:disabled) { border-color: var(--studio-green); background: var(--studio-green-soft); }
 .creations-pages { margin-top: 16px; }
 </style>

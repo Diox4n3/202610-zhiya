@@ -370,14 +370,14 @@ function branchTarget(branch) {
             </span>
           </button>
         </div>
+        <WorkshopCreations v-if="auth.authenticated && auth.role === 'GUARDIAN'" :account-id="auth.accountId" :current-draft-id="draft?.storyVersionId"
+          :approved-version-id="approvedVersion?.storyVersionId"
+          :review-disabled="generationBusy || generationUnknown || props.workshop.approvalBusy || props.workshop.switchBusy"
+          :creation-disabled="formLocked" @start-creation="selectMode('quick')"
+          @open-draft="opened => props.restoreDraftAction(opened) && selectMode(lastCreationMode)" />
         <WorkshopGenerationJobs v-if="auth.authenticated && auth.role === 'GUARDIAN'" :account-id="auth.accountId"
           @open-draft="opened => props.restoreDraftAction(opened) && selectMode(lastCreationMode)" />
       </div>
-      <WorkshopCreations v-if="auth.authenticated && auth.role === 'GUARDIAN'" :account-id="auth.accountId" :current-draft-id="draft?.storyVersionId"
-        :approved-version-id="approvedVersion?.storyVersionId"
-        :review-disabled="generationBusy || generationUnknown || props.workshop.approvalBusy || props.workshop.switchBusy"
-        :creation-disabled="formLocked" @start-creation="selectMode('quick')"
-        @open-draft="opened => props.restoreDraftAction(opened) && selectMode(lastCreationMode)" />
     </div>
 
     <div v-else class="workshop-workspace">
