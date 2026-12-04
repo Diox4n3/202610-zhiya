@@ -72,7 +72,7 @@ def test_receipts_outlive_pairing_and_privacy_delete(final_db):
         from app.db import yaya_agent as ledger
         with db:
             db.execute("BEGIN IMMEDIATE")
-            reason,_=ledger.reserve_in_transaction(db,replace(SETTINGS,guardian_calls=1),
+            reason,_=ledger.reserve_in_transaction(db,replace(SETTINGS,guardian_calls=1,session_calls=1),
                 "other-session",1,99,100,1,ledger.input_consent(db,1)["consent_generation"],now_ms=final_db[1])
             assert reason=="GUARDIAN_CALL_LIMIT"
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
