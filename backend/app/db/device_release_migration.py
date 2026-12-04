@@ -8,6 +8,7 @@ import sqlite3
 
 from app.db.device_b_migration import install_device_b_capabilities_in_transaction
 from app.db.device_b_receipt_migration import install_device_b_receipts_in_transaction
+from app.db.device_guardian_consent import install_guardian_consents
 
 RELEASE_SCHEMA_VERSION=1
 SEAL_DDL="""
@@ -59,6 +60,7 @@ def install_sealed_device_b(db):
                     raise sqlite3.OperationalError("nonempty simulation schema; explicit review required")
         install_device_b_capabilities_in_transaction(db)
         install_device_b_receipts_in_transaction(db)
+        install_guardian_consents(db)
         gates=db.execute("SELECT operation,enabled,epoch FROM draft_device_b_gate ORDER BY operation").fetchall()
         if [tuple(row) for row in gates]!=[("ask",0,0),("asr",0,0),("tts",0,0)]:
             raise sqlite3.OperationalError("simulation policy history cannot become deployment authority")

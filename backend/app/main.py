@@ -136,7 +136,8 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
             path = request.scope.get("path", "")
             device_path = path == "/api/v1/devices" or path.startswith("/api/v1/devices/")
             passive_sync = route_path == "/api/v1/reading-sessions/{session_id}" and request.query_params.get("view") == "device-sync"
-            if device_path or passive_sync:
+            device_consent_path = path.startswith('/api/v1/child-profiles/') and '/device-consents' in path
+            if device_path or passive_sync or device_consent_path:
                 response.headers["Cache-Control"] = "private, no-store"
                 if path.startswith("/api/v1/devices/me/media/"):
                     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -207,6 +208,8 @@ def create_app(settings: Settings | None = None, speech_settings: SpeechSettings
     if app.state.sealed_device_b_routes:
         from app.api.v1.device_paid import router as paid_device_router
         app.include_router(paid_device_router)
+        from app.api.v1.device_guardian_consents import router as guardian_device_consent_router
+        app.include_router(guardian_device_consent_router)
 
     return app
 
