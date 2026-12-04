@@ -22,6 +22,7 @@ from app.services.device_voice_draft import read_asr_request
 from app.services.device_reading import build_assignment
 from app.services.device_capability_draft import project_simulated_capabilities
 from app.services.device_execution_capability_draft import bind_execution, check_execution, check_original_key
+from app.services.device_b_recovery_draft import recover_abandoned
 
 
 def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy, clock):
@@ -49,6 +50,13 @@ def build_simulation_app(*, db_path, config, settings, ask_policy, voice_policy,
     async def context(request,call_next):
         request.state.request_id=uuid4().hex
         try:
+            now=clock()
+            transcripts.expire(now)
+            audio.expire(now)
+            # Recover only abandoned executions, never send. This is the
+            # disposable harness, not a production per-request maintenance plan.
+            with transaction(True) as db:
+                recover_abandoned(db,now)
             response=await call_next(request)
         except DeviceAuthError as exc:
             response=failure(request,exc)

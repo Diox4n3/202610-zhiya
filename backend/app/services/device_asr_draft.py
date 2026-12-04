@@ -50,6 +50,12 @@ class TranscriptCache:
             self._entries.pop(execution,None)
             return None
 
+    def expire(self,now):
+        with self._lock:
+            for key,entry in list(self._entries.items()):
+                if entry.expires_at<=now:
+                    del self._entries[key]
+
     def clear(self):
         with self._lock:
             self._entries.clear()

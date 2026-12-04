@@ -13,6 +13,7 @@ from app.services.yaya_agent_config import YayaSettings
 from app.services.device_voice_draft import VOICE_DDL, VoicePolicy
 from app.services.device_ask_result_draft import RESULT_DDL
 from app.db.device_b_migration import migrate_device_b_capabilities
+from app.db.device_b_receipt_migration import migrate_device_b_receipts
 from app.services.device_capability_draft import set_simulated_gate
 from app.services.device_execution_capability_draft import EXECUTION_CAPABILITY_DDL
 from device_b_simulation_app import build_simulation_app
@@ -26,13 +27,14 @@ VOICE=VoicePolicy(frozenset({"asr","tts"}),"voice-policy-test")
 
 
 @pytest.fixture
-def simulation(execution_db):
+def simulation(authorized):
+    execution_db=authorized
     headers,now=execution_db
     with closing(connect()) as db,db:
-        db.executescript(RESULT_DDL+EXECUTION_CAPABILITY_DDL)
         path=Path(db.execute("PRAGMA database_list").fetchone()[2])
     with closing(connect()) as db:
         migrate_device_b_capabilities(db)
+        migrate_device_b_receipts(db)
     with closing(connect()) as db,db:
         db.execute("BEGIN IMMEDIATE")
         for operation in ("ask","asr","tts"):
