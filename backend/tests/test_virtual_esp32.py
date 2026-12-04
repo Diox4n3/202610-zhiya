@@ -107,3 +107,22 @@ def test_network_client_is_not_supported():
     with httpx.Client() as network:
         with pytest.raises(ValueError,match="isolated"):
             VirtualDevice(network,"Bearer "+"a"*43,lambda:0)
+
+
+
+def test_late_old_assignment_after_hard_deadline_is_not_restored(simulation,monkeypatch):
+    create,headers,ticks=simulation
+    with create() as http:
+        device=VirtualDevice(http,headers["Authorization"],lambda:ticks[0])
+        device.refresh()
+        old=http.get(PREFIX+"/assignment",headers=headers)
+        change_gate("tts",False)
+        latest=device.refresh()
+        assert latest["capabilityRevision"]>old.json()["data"]["capabilityRevision"]
+        ticks[0]+=8000
+        device.expire()
+        assert device.snapshot is None
+        monkeypatch.setattr(http,"request",lambda *args,**kwargs:old)
+        with pytest.raises(VirtualDeviceError,match="authority"):
+            device.refresh()
+        assert device.snapshot is None and device.blocked

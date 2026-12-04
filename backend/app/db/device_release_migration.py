@@ -55,7 +55,8 @@ def install_sealed_device_b(db):
         # Existing draft data must never be silently imported as real authority.
         for table in ("draft_device_voice_consents","draft_device_paid_receipts",
                       "draft_device_deleted_usage","draft_device_capability_state",
-                      "draft_device_voice_epochs"):
+                      "draft_device_voice_epochs","device_guardian_consents",
+                      "device_guardian_consent_epochs","device_voice_costs"):
             if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",(table,)).fetchone():
                 if db.execute("SELECT 1 FROM "+table+" LIMIT 1").fetchone():
                     raise sqlite3.OperationalError("nonempty simulation schema; explicit review required")

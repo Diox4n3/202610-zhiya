@@ -129,7 +129,8 @@ def simulate_voice_dispatch(db,call_id,now_ms):
     def action():
         row=db.execute("SELECT execution_id,state,created_at,lease_until FROM device_voice_costs WHERE call_id=?",
                        (call_id,)).fetchone()
-        if not row or row[1]!="RESERVED" or not row[2]<=now_ms<row[3]:
+        if (not row or row[1]!="RESERVED" or not row[2]<=now_ms<row[3]
+                or row[2]//DAY_MS!=now_ms//DAY_MS):
             return False
         if not paid.simulate_dispatch(db,row[0],now_ms):
             raise DeviceAuthError(409,"SESSION_CONFLICT")
@@ -183,7 +184,7 @@ def recover_simulated_voice_costs(db,now_ms):
         for call,execution,state in rows:
             final,amount=("FAILED",0) if state=="RESERVED" else ("UNKNOWN",None)
             if execution:
-                receipt=db.execute("SELECT state FROM draft_device_paid_receipts WHERE execution_id=?",(execution,)).fetchone()
+                receipt=db.execute("SELECT state,dispatched_at FROM draft_device_paid_receipts WHERE execution_id=?",(execution,)).fetchone()
                 if receipt and receipt[0] in ("RESERVED","DISPATCHED"):
                     # Never refund when another worker has acquired dispatch.
                     if receipt[0]=="DISPATCHED":
@@ -191,10 +192,32 @@ def recover_simulated_voice_costs(db,now_ms):
                     if state=="RESERVED" and final=="UNKNOWN":
                         db.execute("UPDATE device_voice_costs SET state='DISPATCHED' WHERE call_id=?",(call,))
                     db.execute("UPDATE draft_device_paid_receipts SET state=? WHERE execution_id=?",(final,execution))
-                elif receipt and receipt[0]!="FAILED":
+                elif receipt and (receipt[0]!="FAILED" or receipt[1] is not None):
                     final,amount="UNKNOWN",None
                     if state=="RESERVED":
                         db.execute("UPDATE device_voice_costs SET state='DISPATCHED' WHERE call_id=?",(call,))
             db.execute("UPDATE device_voice_costs SET state=?,actual_micros=? WHERE call_id=?",(final,amount,call))
         return len(rows)
     return _atomic(db,action)
+
+
+# Fixed fictitious amounts solely for opt-in B6 simulation accounting.
+SIMULATION_CEILINGS={"asr":10,"tts":15}
+
+
+def begin_costed_simulation(db,execution_id,operation,now_ms,limits):
+    if limits is None:
+        if not paid.simulate_dispatch(db,execution_id,now_ms):
+            raise DeviceAuthError(503,"DEPENDENCY_UNAVAILABLE")
+        return None
+    call_id=reserve_simulated_voice_cost(db,execution_id,SIMULATION_CEILINGS[operation],now_ms,limits)
+    if not simulate_voice_dispatch(db,call_id,now_ms):
+        raise DeviceAuthError(503,"DEPENDENCY_UNAVAILABLE")
+    return call_id
+
+
+def finish_costed_simulation(db,execution_id,operation,call_id,now_ms,outcome):
+    if call_id is None:
+        return paid.finish_simulation(db,execution_id,outcome)
+    return settle_simulated_voice_cost(db,call_id,now_ms,outcome,
+        None if outcome=="UNKNOWN" else SIMULATION_CEILINGS[operation])

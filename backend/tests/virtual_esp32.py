@@ -46,6 +46,7 @@ class VirtualDevice:
         self.transcript=None
         self._last_snapshot=None
         self.blocked=False
+        self._highest_snapshot=None
 
     def clear_visible(self):
         self.snapshot=None
@@ -91,7 +92,7 @@ class VirtualDevice:
             or any(v not in ("AVAILABLE","UNAVAILABLE") for v in value["capabilities"].values())):
             self.clear_visible()
             raise VirtualDeviceError("invalid assignment")
-        old=self.snapshot
+        old=self._highest_snapshot
         if old is not None and (
             value["readingSessionId"]!=old["readingSessionId"] or value["revision"]<old["revision"]
             or value["capabilityRevision"]<old["capabilityRevision"]
@@ -105,6 +106,7 @@ class VirtualDevice:
         if self.pending and not self._matches(value,self.pending,receipt=True):
             self.blocked=True
         self.snapshot=value
+        self._highest_snapshot=value
         self._last_snapshot=self._clock()
         return value
 
@@ -224,6 +226,9 @@ class VirtualDevice:
         if response.headers.get("x-content-type-options")!="nosniff":
             self.audio=None
             raise VirtualDeviceError("unsafe media response")
+        self.expire()
+        if self.snapshot is None or self.audio is None:
+            raise VirtualDeviceError("audio arrived after hard deadline")
         s=self.snapshot
         transcription_request(response.content,s["readingSessionId"],s["currentPage"],s["revision"])
         return response.content
