@@ -1212,6 +1212,7 @@
     }
     .reader-edge--previous { left: 5px; }
     .reader-edge--next { right: 5px; }
+    .reader-edge > span[aria-hidden="true"] { transform: translateY(-4px); }
     .reader-edge:hover:not(:disabled) { background: #dcebd8; }
     .reader-edge:focus-visible { outline: 2px solid var(--leaf-deep); outline-offset: 2px; }
     .flipbook-book {
