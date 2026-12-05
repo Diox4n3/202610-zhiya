@@ -1,6 +1,7 @@
 <script setup>
+import FullscreenToggle from '../../src/components/FullscreenToggle.vue'
 import YayaLoading from '../../src/components/YayaLoading.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import InteractionCard from './InteractionCard.vue'
 import DevicePairingPanel from '../../src/components/DevicePairingPanel.vue'
 import { devicePairingUiEnabled } from '../../src/api/devicePairing'
@@ -8,10 +9,15 @@ import { latestArrivalIsDevice } from '../../src/data/devicePairing'
 import ReadingStickerPicker from '../../src/components/ReadingStickerPicker.vue'
 import { useChildTurn } from '../../src/composables/useChildTurn'
 import ReaderConversation from '../../src/components/ReaderConversation.vue'
+import OnboardingReadingTip from '../../src/components/onboarding/OnboardingReadingTip.vue'
+import GuideEntry from '../../src/components/onboarding/GuideEntry.vue'
+import { useOnboarding } from '../../src/composables/useOnboarding'
 import ReaderChatHeading from '../../src/components/ReaderChatHeading.vue'
 import { useConversationReplies, useReplyAutoplay } from '../../src/composables/useConversationReplies'
 import { childAvatarKey, readProfileAvatar } from '../../src/data/profileAvatar'
 import '../../src/styles/readerComposer.css'
+import { useReaderAudio } from '../../src/audio/AudioManager'
+import ReaderSoundControls from '../../src/components/ReaderSoundControls.vue'
 import YayaAvatar from '../../src/components/YayaAvatar.vue'
 import PageAudioPlayer from './PageAudioPlayer.vue'
 import ReadingText from './ReadingText.vue'
@@ -37,6 +43,7 @@ const props = defineProps({
   initialSnapshot: { type: Object, default: null },
   exitLabel: { type: String, default: '返回绘本馆' },
 })
+const onboarding = useOnboarding()
 const emit = defineEmits(['exit', 'finished', 'session', 'continue-story'])
 
 const session = useReadingSession({
@@ -84,7 +91,7 @@ const answerAudio = useAudioController((url) => {
     answerAudioUrl.value = ''
     answerAudioNotice.value = '回答音频已不可用，可再次点击播放以重新准备。'
   }
-})
+}, node => sound.configure(node, 'yayaVoice'))
 let pageAudioExpiryTimer
 let pageAudioRequest = null
 let playWhenPrepared = false
@@ -104,6 +111,15 @@ const currentPageNumber = computed(() => reviewing.value ? visited.value[visitIn
   : (session.state.session?.currentPage ?? props.book.pages[0]?.page ?? 1))
 const isChildMode = computed(() => props.mode === 'live' && session.state.session?.mode === 'CHILD_SOLO')
 const isParentReading = computed(() => props.mode === 'live' && session.state.session?.mode === 'PARENT_CHILD')
+const guidedSession = computed(() => {
+  const current = session.state.session
+  if (!isParentReading.value || !current || current.childProfileId) return current
+  // Writes may omit the profile ID. Keep the binding from the server snapshot or the create request.
+  const childProfileId = props.initialSnapshot?.session?.childProfileId ??
+    (props.initialSessionId ? null : props.childProfileId)
+  return childProfileId ? { ...current, childProfileId } : current
+})
+
 const canContinue = computed(() => {
   if (!isParentReading.value) return false
   const current = session.state.session
@@ -178,6 +194,13 @@ const chat = useConversationReplies(() => [sessionId.value, chatProfileId.value,
   request: async (source, signal) => (await props.voiceApi.synthesizeInteraction({ ...source, signal })).data,
   stopOther: stopOtherReadingAudio,
   canPlay: () => chatVoiceEnabled.value,
+  configureAudio: node => sound.configure(node, 'yayaVoice'),
+})
+const yayaMedia = computed(() => chat.media.value || answerAudio.playingElement.value)
+const sound = useReaderAudio({
+  active: () => session.state.session?.status === 'IN_PROGRESS' && !childAuthorizationExpired.value,
+  page: () => [sessionId.value, visitIndex.value, currentPageNumber.value].join(':'),
+  recording, voice: yayaMedia, narration: () => pagePlayer.value?.playingElement,
 })
 const { enabled: autoplayReplies, toggle: toggleReplyAutoplay } = useReplyAutoplay(chat.stopAutomatic)
 const childDeadline = computed(() => {
@@ -670,6 +693,9 @@ function exitReading() {
   answerAudio.stop()
   emit('exit')
 }
+watchEffect(() => {
+  if (props.mode === 'live') onboarding?.observeSession(guidedSession.value, session.state.events)
+})
 </script>
 
 <template>
@@ -683,7 +709,9 @@ function exitReading() {
       <div class="reader-badges">
         <span class="mode-tag" :class="mode === 'live' ? 'mode-live' : ''">{{ mode === 'demo' ? '演示' : '实机' }}</span>
         <span class="revision-tag">rev {{ revision }}</span>
+        <FullscreenToggle />
       </div>
+      <GuideEntry v-if="mode === 'live' && isParentReading" compact />
     </header>
 
     <div class="reader-progress" aria-hidden="true">
@@ -691,6 +719,7 @@ function exitReading() {
     </div>
 
     <main v-if="session.state.session" class="reader-content">
+      <ReaderSoundControls v-if="session.state.session.status === 'IN_PROGRESS' && !childAuthorizationExpired" :sound="sound" />
       <DevicePairingPanel v-if="devicePairingUiEnabled && isParentReading && session.state.session.status === 'IN_PROGRESS' && sessionId"
         :key="sessionId" :session-id="sessionId"
         :can-sync="!pending && !foregroundBusy && !reviewing && !session.state.syncRequired && !showAnswerDialog"
@@ -712,7 +741,7 @@ function exitReading() {
         v-else-if="isFinished"
         v-model:report="session.state.report"
         :book="book"
-        :session="session.state.session"
+        :session="guidedSession"
         :session-api="mode === 'live' ? sessionApi : null"
         @exit="exitReading"
       />
@@ -725,7 +754,7 @@ function exitReading() {
             <span class="page-scene">{{ currentPage.scene || `第 ${currentPageIndex + 1} 幕` }}</span>
           </div>
           <div class="page-reading">
-            <YayaAvatar v-if="!isParentReading" class="mobile-yaya" :media="answerAudio.playingElement.value || pagePlayer?.playingElement" :thinking="pending" :listening="recording" />
+            <YayaAvatar v-if="!isParentReading" class="mobile-yaya" :media="yayaMedia" :speaking="sound.speaking.value" />
             <div v-if="currentPage.tokens.some((token) => token.pinyin)" class="page-heading">
               <p class="eyebrow">逐字拼音 · {{ showPinyin ? '已显示' : '已隐藏' }}</p>
               <button class="text-button" type="button" @click="showPinyin = !showPinyin">
@@ -755,6 +784,7 @@ function exitReading() {
               :check-expiry="checkChildAuthorization"
               :tokens="currentPage.tokens"
               :mode="mode"
+              :configure-audio="node => sound.configure(node, 'narration')"
               @media-error="discardPageAudio"
               @before-play="chat.stop(); stopAnswerAudio()"
               @highlight="highlightIndex = $event"
@@ -765,7 +795,7 @@ function exitReading() {
         <template v-if="reviewing">
           <p class="inline-notice">正在回看已读页，回到当前进度后可继续互动。</p>
           <section v-if="isParentReading" class="reader-history-chat">
-            <ReaderChatHeading :media="chat.media.value || pagePlayer?.playingElement" />
+            <ReaderChatHeading :media="yayaMedia" :speaking="sound.speaking.value" />
             <ReaderConversation :events="currentPageEvents" :visit-key="visitIndex" :replies="chat"
               :child-avatar="chatAvatar" :child-nickname="chatNickname" :voice-enabled="chatVoiceEnabled" />
           </section>
@@ -794,13 +824,12 @@ function exitReading() {
           @play-answer="playAnswerAudio()"
         >
           <template v-if="isParentReading" #heading>
-            <ReaderChatHeading title-id="interaction-title" :media="chat.media.value || pagePlayer?.playingElement"
-              :thinking="Boolean(chat.turn.value?.state === 'waiting_text' || chat.preparing.value || pendingFeedback)"
-              :listening="recording" :autoplay="autoplayReplies" :show-autoplay="mode === 'live'" @toggle-autoplay="toggleReplyAutoplay" />
+            <ReaderChatHeading title-id="interaction-title" :media="yayaMedia" :speaking="sound.speaking.value"
+              :autoplay="autoplayReplies" :show-autoplay="mode === 'live'" @toggle-autoplay="toggleReplyAutoplay" />
           </template>
           <ReaderConversation v-if="isParentReading" :events="currentPageEvents" :visit-key="activePageKey"
             :replies="chat" :child-avatar="chatAvatar" :child-nickname="chatNickname" :voice-enabled="chatVoiceEnabled"
-            :retry-disabled="!canShare" @retry="retryChat" />
+            :guide-session="mode === 'live' ? guidedSession : undefined" :retry-disabled="!canShare" @retry="retryChat" />
           <ReaderConversation v-if="isChildMode" :pending="activePageKey ? soloPending : []"
             :events="currentPageEvents.filter(event => event.eventType === 'ANSWER' && event.segments)" :visit-key="activePageKey"
             :child-avatar="chatAvatar" :child-nickname="chatNickname" />
@@ -820,15 +849,16 @@ function exitReading() {
             </label>
             <p v-if="turnError" role="alert">{{ turnError }}</p>
             <button v-if="turnFailed" type="button" class="text-button" @click="discardQueued(); chat.turn.value = null">取消发送</button>
+            <OnboardingReadingTip v-if="mode === 'live' && canShare && !showAnswerDialog" :session="guidedSession" :index="1" stickers />
             <form class="mobile-reader-composer" @submit.prevent="sendInline()">
-              <button type="button" class="button button-soft" :disabled="!canShare || collecting" aria-label="录音或编辑回答" @click="openAnswerDialog()">
+              <button type="button" class="button button-soft" data-guide="reader-mic" :disabled="!canShare || collecting" aria-label="录音或编辑回答" @click="openAnswerDialog()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                   <rect x="9" y="2" width="6" height="13" rx="3" fill="currentColor" stroke="none"/>
                   <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/>
                 </svg>
               </button>
               <div class="reader-composer-field">
-                <textarea v-model="answerDraft" class="reader-composer-text" rows="2" maxlength="200" aria-label="输入孩子的回答" placeholder="说说想法，问问芽芽" :disabled="!canShare"></textarea>
+                <textarea v-model="answerDraft" class="reader-composer-text" data-guide="reader-answer-input" rows="2" maxlength="200" aria-label="输入孩子的回答" placeholder="说说想法，问问芽芽" :disabled="!canShare"></textarea>
                 <ReadingStickerPicker v-if="mode === 'live'" :disabled="!canShare || sending || turnFailed" @select="sendInline" />
               </div>
               <button type="submit" class="button button-primary mobile-chat-send" aria-label="告诉芽芽" :disabled="!canShare || sending || turnFailed || !answerDraft.trim()">
@@ -875,9 +905,11 @@ function exitReading() {
           :disabled="foregroundBusy || pending || session.state.syncRequired || reviewing"
           @click="emit('continue-story', session.state.session.readingSessionId)">续写这个故事</button>
         <YayaLoading v-if="foregroundBusy" label="正在同步阅读进度…" />
+        <OnboardingReadingTip v-if="mode === 'live' && isLastPage && !branchChoices.length && !navigationPending" :session="guidedSession" :index="2" />
         <nav class="page-navigation" aria-label="翻页">
           <button class="button button-ghost" type="button" :disabled="navigationPending || visitIndex <= 0" @click="goPrevious">上一页</button>
-          <button v-if="!branchChoices.length" class="button button-primary" type="button" :disabled="navigationPending" @click="goNext">
+          <button v-if="!branchChoices.length" class="button button-primary" type="button" :data-guide="isLastPage ? 'reader-complete' : undefined"
+            :disabled="navigationPending" @click="goNext">
             {{ navigationPending ? '同步中…' : (isLastPage ? '完成阅读' : '下一页 →') }}
           </button>
         </nav>
